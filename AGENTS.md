@@ -103,8 +103,9 @@
   (`ModelConfig._parse_readme`); `from_model_name` and `get_deprecation_from_readme` are `lru_cache`d.
 
 ### Text cleaner
-- `cleaner/` is independent of models and guards. `cleaner/base.py` holds `TextCleaner`: NFKC -> invisible-character
-  removal -> whitespace collapse -> one combined-alternation masking pass -> final trim. The alternation is cached by
+- `cleaner/` is independent of models and guards. `cleaner/base.py` holds `TextCleaner`: NFKC -> invisible-character,
+  lone-surrogate, and non-whitespace control removal -> whitespace collapse -> one combined-alternation masking pass ->
+  final trim. Output is always UTF-8 encodable. The alternation is cached by
   rule layout in `_compile_alternation` and every alternative is a named group; replacement lookup uses
   `Match.lastgroup`. Only `[LINK]`, `@ping`, `@mass`, `#chat`, and `:emoji:` are synthetic output tokens.
 - `cleaner/platforms.py` adds the ordered Discord/Reddit/Twitter rule blocks (`DiscordCleaner`, `RedditCleaner`,

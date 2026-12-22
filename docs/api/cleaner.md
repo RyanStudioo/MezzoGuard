@@ -22,10 +22,10 @@ attribute.
 TextCleaner().clean(text: str) -> str
 ```
 
-The platform-independent base: NFKC normalization, invisible-character
-removal, whitespace collapse, and masking of links, emails, autolinks,
-Markdown link destinations, and unknown emoji shortcodes. No mentions are
-masked.
+The platform-independent base: NFKC normalization, removal of invisible
+format characters, lone surrogates, and non-whitespace control characters,
+whitespace collapse, and masking of links, emails, autolinks, Markdown link
+destinations, and unknown emoji shortcodes. No mentions are masked.
 
 `platform` is `"generic"`. Raises `TypeError` for non-string input.
 
@@ -95,8 +95,10 @@ cheap.
 
 ## Behavior notes
 
-- The pipeline is fixed and order-dependent: cap → NFKC → strip invisibles →
-  collapse whitespace → **one** masking pass → final collapse and trim.
+- The pipeline is fixed and order-dependent: cap → NFKC → strip invisibles,
+  lone surrogates, and non-whitespace controls → collapse whitespace → **one**
+  masking pass → final collapse and trim.
+- Output is always UTF-8 encodable (no lone surrogates) and NFKC-normalized.
 - Cleaning is idempotent: emitted tokens are opaque to the rules.
 - Emails always collapse to `[LINK]`, exactly like URLs.
 - Real Unicode emoji (ZWJ sequences, modifiers, keycaps, flags) are preserved.

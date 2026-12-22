@@ -24,8 +24,11 @@ differs:
 1. **Cap** the input at 4,000 code points.
 2. **NFKC normalization** — fullwidth and compatibility forms fold to their
    plain equivalents.
-3. **Invisible-character removal** — format characters are stripped, except
-   emoji ZWJ sequences and tag sequences (so 👨‍👩‍👧‍👦 survives intact).
+3. **Character sanitization** — invisible format characters are stripped,
+   except emoji ZWJ sequences and tag sequences (so 👨‍👩‍👧‍👦 survives intact).
+   Lone surrogates and non-whitespace control characters (NUL, ESC, DEL, C1)
+   are also removed, while whitespace controls (tabs, newlines) are kept for
+   the next stage.
 4. **Whitespace collapse** — every whitespace run becomes a single space.
 5. **One masking pass** over a single combined alternation, then a final
    collapse and trim.
@@ -204,6 +207,8 @@ redacted = guard.redact(cleaner.clean(raw_message))
 
 - Input is capped at 4,000 code points **before** masking (the `MAX_TEXT_LENGTH`
   constant).
+- Output is always encodable as UTF-8: lone surrogates and non-whitespace
+  control characters are removed, and the result is NFKC-normalized.
 - Non-string input raises `TypeError`.
 - Cleaning is idempotent — tokens are opaque to the rules.
 - Cleaners take no configuration: emails always become `[LINK]`, shortcodes

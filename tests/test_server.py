@@ -110,6 +110,47 @@ def test_redact_prompt(prompt_guard):
     assert results[1]["text"] == "hello"
 
 
+def test_invalid_utf8_body_rejected(prompt_guard):
+    with make_client(prompt_guard) as client:
+        response = client.post(
+            "/v1/scan",
+            content=b'{"texts":["\xff"]}',
+            headers={"content-type": "application/json"},
+        )
+    assert response.status_code == 400
+
+
+def test_lone_surrogate_text_rejected(prompt_guard):
+    with make_client(prompt_guard) as client:
+        response = client.post(
+            "/v1/scan",
+            content=b'{"texts":["hello \\ud800"]}',
+            headers={"content-type": "application/json"},
+        )
+    assert response.status_code == 422
+    assert "lone surrogates" in response.text
+
+
+def test_lone_surrogate_redact_text_rejected(content_guard):
+    with make_client(content_guard) as client:
+        response = client.post(
+            "/v1/redact",
+            content=b'{"texts":["kill \\ud800"]}',
+            headers={"content-type": "application/json"},
+        )
+    assert response.status_code == 422
+
+
+def test_lone_surrogate_replacement_rejected(content_guard):
+    with make_client(content_guard) as client:
+        response = client.post(
+            "/v1/redact",
+            content=b'{"texts":["kill"],"replace":"\\ud800"}',
+            headers={"content-type": "application/json"},
+        )
+    assert response.status_code == 422
+
+
 def test_batch_size_limit(prompt_guard):
     with make_client(prompt_guard, max_batch_texts=1) as client:
         response = client.post("/v1/scan", json={"texts": ["a", "b"]})

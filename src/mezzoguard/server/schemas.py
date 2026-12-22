@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .._types import (
     DEFAULT_CONFIDENCE,
@@ -8,6 +8,15 @@ from .._types import (
     DEFAULT_OVERLAP,
     DEFAULT_REDACTED_LABEL,
 )
+
+
+def _ensure_utf8_encodable(value: str) -> str:
+    """Reject lone surrogates, which cannot be encoded as UTF-8."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("must be valid UTF-8 (lone surrogates are not allowed)") from exc
+    return value
 
 
 class ChunkedTextsRequest(BaseModel):
@@ -21,6 +30,13 @@ class ChunkedTextsRequest(BaseModel):
     texts: list[str] = Field(..., min_length=1)
     max_seq_length: int | None = Field(default=None, ge=1)
     overlap: int | None = Field(default=None, ge=0)
+
+    @field_validator("texts")
+    @classmethod
+    def _texts_utf8_encodable(cls, texts: list[str]) -> list[str]:
+        for text in texts:
+            _ensure_utf8_encodable(text)
+        return texts
 
     @model_validator(mode="after")
     def _overlap_below_max_seq_length(self) -> ChunkedTextsRequest:
@@ -58,6 +74,19 @@ class RedactRequest(ChunkedTextsRequest):
     policy: dict[str, float] | None = None
     default_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     return_spans: bool = False
+
+    @field_validator("replace")
+    @classmethod
+    def _replace_utf8_encodable(cls, value: str) -> str:
+        return _ensure_utf8_encodable(value)
+
+    @field_validator("replacements")
+    @classmethod
+    def _replacements_utf8_encodable(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is not None:
+            for replacement in value.values():
+                _ensure_utf8_encodable(replacement)
+        return value
 
 
 class RedactedSpan(BaseModel):

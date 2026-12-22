@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 
 from .. import __version__
 from .._types import DEFAULT_MAX_SEQ_LENGTH, DEFAULT_OVERLAP, DEFAULT_REDACTED_LABEL
@@ -71,6 +74,14 @@ def create_app(
         guard.eject_model()
 
     app = FastAPI(title="Mezzo Guard", version=__version__, lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(_: Request, exc: RequestValidationError) -> Response:
+        # Starlette's default JSONResponse uses ensure_ascii=False, so echoing a
+        # lone surrogate from the invalid input fails to encode as UTF-8. Escaping
+        # non-ASCII keeps the 422 response valid JSON / UTF-8.
+        body = json.dumps({"detail": jsonable_encoder(exc.errors())}, ensure_ascii=True)
+        return Response(content=body, status_code=422, media_type="application/json")
 
     def validate_batch(texts: list[str]) -> None:
         if len(texts) > max_batch_texts:

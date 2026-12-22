@@ -4,7 +4,7 @@ The pipeline is deliberately fixed and order-dependent:
 
 1. NFKC Unicode normalization.
 2. Removal of invisible format characters (keeping the emoji ZWJ where it joins
-   two pictographs).
+   two pictographs), lone surrogates, and non-whitespace control characters.
 3. Whitespace collapse.
 4. One single left-to-right masking pass over one combined alternation.
 5. Final whitespace collapse and trim.
@@ -98,20 +98,26 @@ def _has_pictograph_before(chars: list[str]) -> bool:
     return index >= 0 and _is_pictographic(chars[index])
 
 
-def _strip_invisible(text: str) -> str:
-    """Remove invisible format characters, preserving emoji ZWJ sequences.
+def _sanitize_characters(text: str) -> str:
+    """Remove invisible format characters, lone surrogates, and control chars.
 
     Every ``Cf`` character is removed except:
 
     * a ZWJ that joins two pictographs, so family/role emoji survive; and
     * tag characters inside an emoji tag sequence (subdivision flags), which are
       part of the grapheme even though they are technically format characters.
+
+    Lone surrogates (``Cs``) are dropped so the result is always encodable as
+    UTF-8. Non-whitespace control characters (``Cc``, e.g. NUL, ESC, DEL, and
+    C1 controls) are also dropped; whitespace controls (tab, newline, ...) are
+    kept so the following whitespace collapse turns them into a single space.
     """
     output: list[str] = []
     in_emoji_tag_sequence = False
 
     for index, char in enumerate(text):
         codepoint = ord(char)
+        category = unicodedata.category(char)
 
         if char == _ZWJ:
             next_char = text[index + 1] if index + 1 < len(text) else ""
@@ -126,7 +132,10 @@ def _strip_invisible(text: str) -> str:
                     in_emoji_tag_sequence = False
             continue
 
-        if unicodedata.category(char) == "Cf" or char in _EXTRA_INVISIBLE:
+        if category == "Cs" or (category == "Cc" and not char.isspace()):
+            continue
+
+        if category == "Cf" or char in _EXTRA_INVISIBLE:
             continue
 
         if codepoint == _BLACK_FLAG:
@@ -321,7 +330,7 @@ class TextCleaner:
         text = text[:cap]
         text = unicodedata.normalize("NFKC", text)
         text = text[:cap]
-        text = _strip_invisible(text)
+        text = _sanitize_characters(text)
         text = _collapse_whitespace(text)
         text = self._mask(text)
         return _collapse_whitespace(text)

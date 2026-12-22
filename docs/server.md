@@ -210,6 +210,8 @@ The server validates before doing any work:
 | More texts than `--max-batch-texts` | `413` with a message naming the limit. |
 | A text longer than `--max-text-chars` | `413` with a message naming the limit. |
 | Malformed request (e.g. empty `texts` list, `confidence` out of 0–1, `overlap` not strictly below `max_seq_length`) | `422` with pydantic validation details. |
+| A text or replacement value contains a lone surrogate (which is not valid UTF-8) | `422` with pydantic validation details. |
+| Request body is not valid UTF-8 | `400`. |
 
 Set both limits from the CLI (`--max-batch-texts`, `--max-text-chars`) or via
 `create_app` when embedding.

@@ -1,4 +1,5 @@
 import re
+import unicodedata
 
 import pytest
 
@@ -71,6 +72,25 @@ def test_zwj_survives_only_between_pictographs(generic):
 
 def test_whitespace_runs_collapse(generic):
     assert generic.clean("  a\u00a0\u00a0\tb\n\n c  ") == "a b c"
+
+
+def test_non_whitespace_control_characters_are_removed(generic):
+    assert generic.clean("ig\x00nore\x07 \x1b[31mred\x7f and \x9fmore") == "ignore [31mred and more"
+    # Whitespace control characters still separate words instead of vanishing.
+    assert generic.clean("a\tb\nc\vd\fe\rf\x85g\x1ch") == "a b c d e f g h"
+
+
+def test_lone_surrogates_are_removed(generic):
+    assert generic.clean("ig\ud800nore\udfffd") == "ignored"
+    assert generic.clean("ht\ud800tp://example.com") == "[LINK]"
+    assert generic.clean("👍\ud800👍") == "👍👍"
+
+
+def test_output_is_always_utf8_encodable_and_nfkc_normalized(generic):
+    text = "  \x00\ud800\t@here \x1b[0m 👍🏽 foo@example.com \x9f  "
+    output = generic.clean(text)
+    assert output.encode("utf-8").decode("utf-8") == output
+    assert unicodedata.is_normalized("NFKC", output)
 
 
 # ---------------------------------------------------------------------------
