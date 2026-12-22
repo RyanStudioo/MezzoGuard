@@ -7,7 +7,10 @@ The pipeline is deliberately fixed and order-dependent:
    two pictographs), lone surrogates, and non-whitespace control characters.
 3. Whitespace collapse.
 4. One single left-to-right masking pass over one combined alternation.
-5. Final whitespace collapse and trim.
+
+No final whitespace pass is needed: every replacement is a whitespace-free
+token (or a verbatim match, which by pattern contains no whitespace), so the
+collapsed whitespace from stage 3 survives masking unchanged.
 
 Masking happens in one left-to-right pass over one combined alternation, so
 emitted tokens are never re-scanned by a later rule. Link text is masked with
@@ -51,16 +54,47 @@ class Rule:
 # Stage 1-3 and 5 helpers: normalization and whitespace
 # ---------------------------------------------------------------------------
 
-_WHITESPACE_RE = re.compile(r"\s+")
 _ZWJ = "\u200d"
 _EXTRA_INVISIBLE = frozenset({"\u034f"})  # combining grapheme joiner (Mn, not Cf)
 _EMOJI_TAG_RANGE = (0xE0020, 0xE007F)
 _BLACK_FLAG = 0x1F3F4
+_BLACK_FLAG_CHAR = chr(_BLACK_FLAG)
+
+# ASCII has no Cf/Cs/extra-invisible characters, so a tiny prebuilt table
+# handles the common case without building the full Unicode table.
+_ASCII_CONTROL_TABLE = {
+    cp: None for cp in range(128) if unicodedata.category(chr(cp)) == "Cc" and not chr(cp).isspace()
+}
+
+# Built lazily on the first non-ASCII input. Maps every removed character
+# (Cf, Cs, non-whitespace Cc, U+034F) to None, except ZWJ which is decided
+# contextually by _sanitize_characters.
+_SANITIZE_TABLE: dict[int, None] | None = None
+
+
+def _get_sanitize_table() -> dict[int, None]:
+    global _SANITIZE_TABLE
+    if _SANITIZE_TABLE is None:
+        table: dict[int, None] = {}
+        for cp in range(0x110000):
+            if cp == 0x200D:
+                continue
+            char = chr(cp)
+            category = unicodedata.category(char)
+            if (
+                category == "Cs"
+                or (category == "Cc" and not char.isspace())
+                or category == "Cf"
+                or char in _EXTRA_INVISIBLE
+            ):
+                table[cp] = None
+        _SANITIZE_TABLE = table
+    return _SANITIZE_TABLE
 
 
 def _collapse_whitespace(text: str) -> str:
     """Collapse every whitespace run to one space and trim the result."""
-    return _WHITESPACE_RE.sub(" ", text).strip()
+    return " ".join(text.split())
 
 
 def _is_pictographic(char: str) -> bool:
@@ -98,7 +132,7 @@ def _has_pictograph_before(chars: list[str]) -> bool:
     return index >= 0 and _is_pictographic(chars[index])
 
 
-def _sanitize_characters(text: str) -> str:
+def _sanitize_characters_slow(text: str) -> str:
     """Remove invisible format characters, lone surrogates, and control chars.
 
     Every ``Cf`` character is removed except:
@@ -148,6 +182,53 @@ def _sanitize_characters(text: str) -> str:
     return "".join(output)
 
 
+def _has_pictograph_before_parts(parts: list[str]) -> bool:
+    for part in reversed(parts):
+        for char in reversed(part):
+            if _is_emoji_extension(char):
+                continue
+            return _is_pictographic(char)
+    return False
+
+
+def _sanitize_characters(text: str) -> str:
+    """Fast path for :func:`_sanitize_characters_slow` using str.translate."""
+    # Everything removed below is category C* (Cf, Cs, non-whitespace Cc),
+    # hence non-printable — except U+034F, a printable Mn that is removed
+    # explicitly. Clean text (the common case) is returned without a copy;
+    # anything with a ZWJ or tag sequence is Cf and falls through.
+    if text.isprintable() and "\u034f" not in text:
+        return text
+    if text.isascii():
+        return text.translate(_ASCII_CONTROL_TABLE)
+    if _BLACK_FLAG_CHAR in text:
+        # Emoji tag sequences need the stateful black-flag handling.
+        return _sanitize_characters_slow(text)
+
+    table = _get_sanitize_table()
+    if _ZWJ not in text:
+        return text.translate(table)
+
+    # Translate between ZWJs so the bulk removal stays in C, and decide each
+    # ZWJ against the same neighbors the slow loop would see.
+    parts: list[str] = []
+    last = 0
+    index = text.find(_ZWJ)
+    while index != -1:
+        chunk = text[last:index].translate(table)
+        if chunk:
+            parts.append(chunk)
+        next_char = text[index + 1] if index + 1 < len(text) else ""
+        if next_char and _is_pictographic(next_char) and _has_pictograph_before_parts(parts):
+            parts.append(_ZWJ)
+        last = index + 1
+        index = text.find(_ZWJ, index + 1)
+    tail = text[last:].translate(table)
+    if tail:
+        parts.append(tail)
+    return "".join(parts)
+
+
 # ---------------------------------------------------------------------------
 # Stage 4 rules: links, emails, and the platform-independent emoji rule
 # ---------------------------------------------------------------------------
@@ -157,8 +238,9 @@ def _sanitize_characters(text: str) -> str:
 # masking it with the non-Markdown rules, so mentions inside the text are still
 # masked, and replaces the destination/title with the link token.
 _MARKDOWN_LINK_PATTERN = (
-    r"(?!!?\[LINK\]\()"
-    r"(?P<md_prefix>!?\[)"
+    # The [LINK] guard sits inside md_prefix so it is only evaluated at a
+    # "[" (or "![") position instead of at every character.
+    r"(?P<md_prefix>!?\[(?!(?i:LINK)\]\())"
     r"(?P<md_text>[^\[\]\n]*)"
     r"\]\("
     # Prefer a properly balanced destination, then fall back to "anything up to
@@ -173,27 +255,32 @@ _MARKDOWN_LINK_PATTERN = (
 # prevents a later pass from turning it into a new autolink. The email form uses
 # the same ASCII shape (and token guard) as the global email rule.
 _AUTOLINK_PATTERN = (
-    r"<(?:https?://[^\s>]+|ftp://[^\s>]+|www\.[^\s>]+"
-    r"|[A-Za-z0-9_%+\-]+(?:\.[A-Za-z0-9_%+\-]+)*@(?!(?:ping|mass))(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,63})>"
+    r"<(?:"
+    r"(?i:https?)://[^\s>]++|(?i:ftp)://[^\s>]++|(?i:www\.)[^\s>]++"
+    r"|[A-Za-z0-9_%+\-]++(?:\.[A-Za-z0-9_%+\-]++)*+@(?!(?i:ping|mass))"
+    r"(?:[A-Za-z0-9\-]++\.)+[A-Za-z]{2,63})>"
 )
 
 # URLs are matched before emails: an address-like userinfo component inside a
 # URL (or a URL containing "@") must be consumed as one link, not as an email.
-_BARE_URL_PATTERN = r"(?<![\w@])(?:(?:https?|ftp)://|www\.)[^\s<>]+"
+_BARE_URL_PATTERN = r"(?<![\w@])(?i:(?:https?|ftp)://|www\.)[^\s<>]++"
 
 _EMAIL_PATTERN = (
-    r"(?<!mailto:)(?<![\w@#])"
-    r"[A-Za-z0-9_%+\-]+(?:\.[A-Za-z0-9_%+\-]+)*"
+    r"(?<![Mm][Aa][Ii][Ll][Tt][Oo]:)(?<![\w@#])"
+    # Local parts cannot contain whitespace or @, so require an @ before the
+    # next whitespace to avoid backtracking through long non-email words.
+    r"(?=[^@\s]*@)"
+    r"[A-Za-z0-9_%+\-]++(?:\.[A-Za-z0-9_%+\-]++)*+"
     # Never absorb an emitted user/mass token as the address separator.
-    r"@(?!(?:ping|mass))"
-    r"(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,63}"
+    r"@(?!(?i:ping|mass))"
+    r"(?:[A-Za-z0-9\-]++\.)+[A-Za-z]{2,63}"
     r"(?![@\w\-/#])"
 )
 
 # Requires at least one letter in the name, so clock times ("12:30:45") and
 # numeric ratios cannot match. The trailing lookahead prevents a shortcode from
 # consuming the leading colon of an emitted ":emoji:" token.
-_SHORTCODE_PATTERN = r":(?=[A-Za-z0-9_+\-]*[A-Za-z])[A-Za-z0-9_+\-]+:(?!emoji:)"
+_SHORTCODE_PATTERN = r":(?=[A-Za-z0-9_+\-]*[A-Za-z])[A-Za-z0-9_+\-]++:(?!(?i:emoji:))"
 
 _TRAILING_URL_PUNCTUATION = frozenset(".,;:!?\"'“”‘’…»")
 _CLOSING_BRACKETS = {")": "(", "]": "[", "}": "{"}
@@ -234,15 +321,144 @@ def _replace_shortcode(match: re.Match[str]) -> str:
     return EMOJI_TOKEN
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=512)
 def _compile_alternation(rule_specs: tuple[tuple[str, str], ...]) -> re.Pattern[str]:
     """Compile one alternation with one named group per rule.
 
     Cached per rule layout, which is what makes repeated cleaner construction
     (including one cleaner per supported platform) cheap.
+
+    Rules sharing a ``_RULE_GROUPS`` prefix (all Discord angle markup starts
+    with ``<``, the ``@`` rules share a lookbehind + ``@``, …) are factored
+    into a single top-level branch with the shared prefix outside the named
+    groups: the engine then tests that prefix once per position instead of
+    once per rule. The factored branch sits at the position of its first
+    selected member, with members in their original relative order, and the
+    group first-characters are disjoint from every other branch start, so
+    leftmost-match semantics are unchanged. A group with a single selected
+    member (or a pattern that does not start with the shared prefix) falls
+    back to a standalone branch.
     """
-    alternation = "|".join(f"(?P<{name}>{pattern})" for name, pattern in rule_specs)
-    return re.compile(alternation, re.IGNORECASE | re.UNICODE)
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for name, pattern in rule_specs:
+        group = _RULE_GROUPS.get(name)
+        if group is None:
+            continue
+        _, prefix = group
+        if pattern.startswith(prefix):
+            groups.setdefault(group[0], []).append((name, pattern[len(prefix) :]))
+
+    parts: list[str] = []
+    emitted: set[str] = set()
+    for name, pattern in rule_specs:
+        group = _RULE_GROUPS.get(name)
+        if group is not None:
+            key, prefix = group
+            members = groups.get(key)
+            if members is not None and len(members) >= 2:
+                if key in emitted:
+                    continue
+                emitted.add(key)
+                inner = "|".join(f"(?P<{member}>{body})" for member, body in members)
+                parts.append(f"{prefix}(?:{inner})")
+                continue
+        parts.append(f"(?P<{name}>{pattern})")
+    return re.compile("|".join(parts), re.UNICODE)
+
+
+# Each rule has a necessary trigger: if none of the required trigger
+# characters/substrings are present, the rule cannot match and is left out of
+# the alternation for that text. Unknown/custom rule names are always active.
+_TRIGGER_AT = 1 << 0
+_TRIGGER_LT = 1 << 1
+_TRIGGER_COLON = 1 << 2
+_TRIGGER_MD_LINK = 1 << 3
+_TRIGGER_URL = 1 << 4
+_TRIGGER_REDDIT = 1 << 5
+
+_RULE_TRIGGERS: dict[str, int] = {
+    "markdown_link": _TRIGGER_MD_LINK,
+    "autolink": _TRIGGER_LT,
+    "bare_url": _TRIGGER_URL,
+    "email": _TRIGGER_AT,
+    "discord_mass_ping": _TRIGGER_AT,
+    "discord_role": _TRIGGER_AT | _TRIGGER_LT,
+    "discord_user": _TRIGGER_AT | _TRIGGER_LT,
+    "discord_channel": _TRIGGER_LT,
+    "discord_custom_emoji": _TRIGGER_LT,
+    "discord_protected_markup": _TRIGGER_LT,
+    "reddit_user": _TRIGGER_REDDIT,
+    "reddit_subreddit": _TRIGGER_REDDIT,
+    "twitter_handle": _TRIGGER_AT,
+    "shortcode": _TRIGGER_COLON,
+}
+
+# Rules grouped by a shared pattern prefix: ``(group key, shared prefix)``.
+# See :func:`_compile_alternation`. Every member's trigger in ``_RULE_TRIGGERS``
+# already includes the group's trigger, so a group is only ever selected when
+# its prefix can match.
+_RULE_GROUPS: dict[str, tuple[str, str]] = {
+    "autolink": ("angle", "<"),
+    "discord_role": ("angle", "<"),
+    "discord_user": ("angle", "<"),
+    "discord_channel": ("angle", "<"),
+    "discord_custom_emoji": ("angle", "<"),
+    "discord_protected_markup": ("angle", "<"),
+    "discord_mass_ping": ("at", r"(?<![\w@])@"),
+    "twitter_handle": ("at", r"(?<![\w@])@"),
+    "reddit_user": ("reddit", r"(?<![\w/])/?"),
+    "reddit_subreddit": ("reddit", r"(?<![\w/])/?"),
+}
+
+_WWW_RE = re.compile(r"www\.", re.IGNORECASE)
+
+
+def _trigger_flags(text: str) -> int:
+    flags = 0
+    if "@" in text:
+        flags |= _TRIGGER_AT
+    if "<" in text:
+        flags |= _TRIGGER_LT
+    if ":" in text:
+        flags |= _TRIGGER_COLON
+    if "](" in text:
+        flags |= _TRIGGER_MD_LINK
+    if len(text) < 1000:
+        # lower() is allocation-cheap on short texts.
+        lower = text.lower()
+        if "://" in text or "www." in lower:
+            flags |= _TRIGGER_URL
+        if "u/" in lower or "r/" in lower:
+            flags |= _TRIGGER_REDDIT
+    else:
+        # On long texts lower() costs more than the explicit case variants:
+        # u/r have only two cases each, and the regex covers every mixed-case
+        # spelling of "www." that the two literal checks miss.
+        if "://" in text or "www." in text or "WWW." in text or _WWW_RE.search(text):
+            flags |= _TRIGGER_URL
+        if "u/" in text or "U/" in text or "r/" in text or "R/" in text:
+            flags |= _TRIGGER_REDDIT
+    return flags
+
+
+def _build_dispatch_entries(rules: list[Rule]) -> dict[str, tuple[int, str | Callable[[re.Match[str]], str]]]:
+    entries: dict[str, tuple[int, str | Callable[[re.Match[str]], str]]] = {}
+    for rule in rules:
+        replacement = rule.replacement
+        if callable(replacement):
+            entry: tuple[int, str | Callable[[re.Match[str]], str]] = (2, replacement)
+        elif "\\" in replacement:
+            entry = (1, replacement)
+        else:
+            entry = (0, replacement)
+        entries[rule.name] = entry
+    markdown_entry = entries.get("markdown_link")
+    if markdown_entry is not None:
+        # The Markdown pattern has inner named groups; lastgroup can point at
+        # one of them instead of the outer markdown_link group.
+        entries["md_prefix"] = markdown_entry
+        entries["md_text"] = markdown_entry
+    return entries
 
 
 class TextCleaner:
@@ -261,11 +477,14 @@ class TextCleaner:
     def __init__(self) -> None:
         rules = self._rules()
         self._replacements: dict[str, Replacement] = {rule.name: rule.replacement for rule in rules}
-        self._pattern = _compile_alternation(tuple((rule.name, rule.pattern) for rule in rules))
+        self._dispatch_entries = _build_dispatch_entries(rules)
+        self._dispatch_match = self._dispatch
+        self._main_rule_specs = tuple((_RULE_TRIGGERS.get(rule.name), (rule.name, rule.pattern)) for rule in rules)
+        self._main_patterns: dict[int, re.Pattern[str] | None] = {}
 
         text_rules = self._text_rules()
-        self._text_replacements: dict[str, Replacement] = {rule.name: rule.replacement for rule in text_rules}
-        self._text_pattern = _compile_alternation(tuple((rule.name, rule.pattern) for rule in text_rules))
+        self._text_rule_specs = tuple((_RULE_TRIGGERS.get(rule.name), (rule.name, rule.pattern)) for rule in text_rules)
+        self._text_patterns: dict[int, re.Pattern[str] | None] = {}
 
     def _base_rules(self, *, include_markdown: bool = True) -> list[Rule]:
         rules = []
@@ -297,30 +516,47 @@ class TextCleaner:
     def _text_rules(self) -> list[Rule]:
         return self._base_rules(include_markdown=False) + self._platform_and_shortcode_rules()
 
+    @staticmethod
+    def _pattern_for(
+        specs: tuple[tuple[int | None, tuple[str, str]], ...],
+        cache: dict[int, re.Pattern[str] | None],
+        text: str,
+    ) -> re.Pattern[str] | None:
+        flags = _trigger_flags(text)
+        if flags in cache:
+            return cache[flags]
+        selected = tuple(spec for required, spec in specs if required is None or (flags & required) == required)
+        pattern = _compile_alternation(selected) if selected else None
+        cache[flags] = pattern
+        return pattern
+
     def _replace_markdown(self, match: re.Match[str]) -> str:
         prefix = match.group("md_prefix")
-        text = self._text_pattern.sub(
-            lambda inner: self._dispatch(inner, self._text_replacements), match.group("md_text")
-        )
+        text = match.group("md_text")
+        pattern = self._pattern_for(self._text_rule_specs, self._text_patterns, text)
+        if pattern is not None:
+            text = pattern.sub(self._dispatch_match, text)
         return f"{prefix}{text}]({LINK_TOKEN})"
 
-    def _dispatch(self, match: re.Match[str], replacements: dict[str, Replacement]) -> str:
-        name = match.lastgroup
-        if name not in replacements:
-            # A nested group (for example the Markdown text) was the last match.
-            for candidate in replacements:
+    def _dispatch(self, match: re.Match[str]) -> str:
+        entry = self._dispatch_entries.get(match.lastgroup)
+        if entry is None:
+            # A nested/custom group was the last match; find the enclosing rule.
+            for candidate in self._replacements:
                 if match.group(candidate) is not None:
-                    name = candidate
+                    entry = self._dispatch_entries[candidate]
                     break
-        if name is None:  # pragma: no cover - every alternative is named
-            return match.group(0)
-        replacement = replacements[name]
-        if callable(replacement):
-            return replacement(match)
-        return match.expand(replacement)
+            else:
+                return match.group(0)
+        kind, replacement = entry
+        if kind == 0:
+            return replacement  # type: ignore[return-value]
+        if kind == 2:
+            return replacement(match)  # type: ignore[operator]
+        return match.expand(replacement)  # type: ignore[arg-type]
 
     def clean(self, text: str) -> str:
-        """Run the fixed five-stage pipeline over ``text``."""
+        """Run the fixed four-stage pipeline over ``text``."""
         if not isinstance(text, str):
             raise TypeError("text must be a str")
 
@@ -332,11 +568,16 @@ class TextCleaner:
         text = text[:cap]
         text = _sanitize_characters(text)
         text = _collapse_whitespace(text)
-        text = self._mask(text)
-        return _collapse_whitespace(text)
+        # No post-mask collapse: replacements are whitespace-free tokens (or
+        # verbatim matches containing no whitespace), so the collapsed form
+        # above is preserved exactly.
+        return self._mask(text)
 
     def _mask(self, text: str) -> str:
-        return self._pattern.sub(lambda match: self._dispatch(match, self._replacements), text)
+        pattern = self._pattern_for(self._main_rule_specs, self._main_patterns, text)
+        if pattern is None:
+            return text
+        return pattern.sub(self._dispatch_match, text)
 
 
 __all__ = [

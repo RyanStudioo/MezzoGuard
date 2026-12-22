@@ -97,7 +97,8 @@ cheap.
 
 - The pipeline is fixed and order-dependent: cap → NFKC → strip invisibles,
   lone surrogates, and non-whitespace controls → collapse whitespace → **one**
-  masking pass → final collapse and trim.
+  masking pass. (No post-mask collapse: replacements are whitespace-free
+  tokens, so the collapsed form is preserved.)
 - Output is always UTF-8 encodable (no lone surrogates) and NFKC-normalized.
 - Cleaning is idempotent: emitted tokens are opaque to the rules.
 - Emails always collapse to `[LINK]`, exactly like URLs.

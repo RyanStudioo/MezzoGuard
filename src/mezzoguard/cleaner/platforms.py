@@ -8,6 +8,8 @@ resolves overlaps in list order.
 
 from __future__ import annotations
 
+import re
+
 from .base import (
     CHANNEL_TOKEN,
     EMOJI_TOKEN,
@@ -23,18 +25,24 @@ from .base import (
 
 # Mass pings are plain text, unlike other Discord markup. The lookarounds keep
 # "@everyone123", "x@everyone", and "@@everyone" untouched.
-_DISCORD_MASS_PING = r"(?<![\w@])@(?:here|everyone)(?!\w)"
+_DISCORD_MASS_PING = r"(?<![\w@])@(?i:here|everyone)(?!\w)"
 _DISCORD_ROLE = r"<@&\d+>"
 _DISCORD_USER = r"<@!?\d+>"
 _DISCORD_CHANNEL = r"<#\d+>"
 # The ":emoji:" token is reserved: an angle construct produced by a generated
 # token must not be re-interpreted as a custom server emoji on a later pass.
-_DISCORD_CUSTOM_EMOJI = r"<(?!a?:emoji:)[a]?:[A-Za-z0-9_~]+:\d+>"
+_DISCORD_CUSTOM_EMOJI = r"<(?!(?i:a?:emoji:))[aA]?:[A-Za-z0-9_~]+:\d+>"
 
 # Timestamps, slash commands, and the generic "<id:...>" construct are not
 # modified. This runs after the known markup rules and keeps the shortcode rule
 # from reaching inside leftover angle-bracket constructs such as "<id:foo:bar>".
-_DISCORD_PROTECTED_MARKUP = r"<(?:t:\d+(?::[tTdDfFR])?|/[^<>\s]+|[A-Za-z][A-Za-z0-9_]*:[^<>\s]+)>"
+_DISCORD_PROTECTED_MARKUP = r"<(?:[tT]:\d+(?::[tTdDfFR])?|/[^<>\s]+|[A-Za-z][A-Za-z0-9_]*:[^<>\s]+)>"
+
+
+def _replace_protected_markup(match: re.Match[str]) -> str:
+    # Reproduced verbatim. group(0) is the whole "<...>" construct whether the
+    # rule is factored into the shared angle group or stands alone.
+    return match.group(0)
 
 
 def _discord_rules() -> list[Rule]:
@@ -44,8 +52,7 @@ def _discord_rules() -> list[Rule]:
         Rule("discord_user", _DISCORD_USER, USER_MENTION_TOKEN),
         Rule("discord_channel", _DISCORD_CHANNEL, CHANNEL_TOKEN),
         Rule("discord_custom_emoji", _DISCORD_CUSTOM_EMOJI, EMOJI_TOKEN),
-        # Group expansion reproduces the protected construct verbatim.
-        Rule("discord_protected_markup", _DISCORD_PROTECTED_MARKUP, r"\g<discord_protected_markup>"),
+        Rule("discord_protected_markup", _DISCORD_PROTECTED_MARKUP, _replace_protected_markup),
     ]
 
 
@@ -71,8 +78,8 @@ class DiscordCleaner(TextCleaner):
 # The optional leading slash is inside the rule so "/u/name" collapses as a
 # whole instead of leaving a stray slash behind. Both boundaries reject word
 # characters and slashes, keeping names inside longer paths intact.
-_REDDIT_USER = r"(?<![\w/])/?u/[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?![\w/])"
-_REDDIT_SUBREDDIT = r"(?<![\w/])/?r/[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?![\w/])"
+_REDDIT_USER = r"(?<![\w/])/?[uU]/[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?![\w/])"
+_REDDIT_SUBREDDIT = r"(?<![\w/])/?[rR]/[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?![\w/])"
 
 
 def _reddit_rules() -> list[Rule]:
@@ -104,7 +111,7 @@ class RedditCleaner(TextCleaner):
 # additionally protects "@@name" and any handle directly attached to a word.
 # Handles beginning with an emitted token are reserved so token text is never
 # extended.
-_TWITTER_HANDLE = r"(?<![\w@])@(?!(?:ping|mass))[A-Za-z0-9_]{1,15}(?!\w)"
+_TWITTER_HANDLE = r"(?<![\w@])@(?!(?i:ping|mass))[A-Za-z0-9_]{1,15}(?!\w)"
 
 
 def _twitter_rules() -> list[Rule]:
@@ -174,29 +181,41 @@ def get_cleaner(platform: str = "generic") -> TextCleaner:
     return cleaner_class()
 
 
+_CLEANER_CACHE: dict[str, TextCleaner] = {}
+
+
+def _cached_cleaner(platform: str) -> TextCleaner:
+    key = platform.lower()
+    cleaner = _CLEANER_CACHE.get(key)
+    if cleaner is None:
+        cleaner = get_cleaner(platform)
+        _CLEANER_CACHE[key] = cleaner
+    return cleaner
+
+
 def clean_text(text: str, platform: str = "generic") -> str:
-    """Clean ``text`` with a freshly built cleaner for ``platform``."""
-    return get_cleaner(platform).clean(text)
+    """Clean ``text`` with a cached cleaner for ``platform``."""
+    return _cached_cleaner(platform).clean(text)
 
 
 def clean_auto(text: str) -> str:
     """Clean ``text`` with all platform rule blocks in automatic order."""
-    return AutoCleaner().clean(text)
+    return _cached_cleaner("auto").clean(text)
 
 
 def clean_discord(text: str) -> str:
     """Clean ``text`` with the Discord rule block."""
-    return DiscordCleaner().clean(text)
+    return _cached_cleaner("discord").clean(text)
 
 
 def clean_reddit(text: str) -> str:
     """Clean ``text`` with the Reddit rule block."""
-    return RedditCleaner().clean(text)
+    return _cached_cleaner("reddit").clean(text)
 
 
 def clean_twitter(text: str) -> str:
     """Clean ``text`` with the Twitter/X rule block."""
-    return TwitterCleaner().clean(text)
+    return _cached_cleaner("twitter").clean(text)
 
 
 __all__ = [

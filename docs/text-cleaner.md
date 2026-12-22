@@ -16,7 +16,7 @@ platform-specific references. Two reasons this matters:
 The cleaner is independent of guards — it is plain regex/Unicode processing
 with no model involved.
 
-## The five-stage pipeline
+## The pipeline
 
 Every cleaner runs the same fixed pipeline; only the platform rule block
 differs:
@@ -30,8 +30,9 @@ differs:
    are also removed, while whitespace controls (tabs, newlines) are kept for
    the next stage.
 4. **Whitespace collapse** — every whitespace run becomes a single space.
-5. **One masking pass** over a single combined alternation, then a final
-   collapse and trim.
+5. **One masking pass** over a single combined alternation. No final
+   collapse is needed: every replacement is a whitespace-free token, so the
+   collapsed whitespace from step 4 survives masking unchanged.
 
 The single-pass design is what makes cleaners **idempotent**: emitted tokens
 are never re-scanned by later rules, so cleaning an already-clean output is a
