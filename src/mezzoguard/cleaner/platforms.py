@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 
 from .base import (
+    _CANDIDATE_SCAN_CLEANER_TYPES,
     CHANNEL_TOKEN,
     EMOJI_TOKEN,
     MASS_PING_TOKEN,
@@ -154,6 +155,9 @@ class AutoCleaner(TextCleaner):
 
     def _platform_rules(self) -> list[Rule]:
         return [*_discord_rules(), *_reddit_rules(), *_twitter_rules()]
+
+
+_CANDIDATE_SCAN_CLEANER_TYPES.extend((DiscordCleaner, RedditCleaner, TwitterCleaner, AutoCleaner))
 
 
 # ---------------------------------------------------------------------------

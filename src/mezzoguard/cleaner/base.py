@@ -92,8 +92,16 @@ def _get_sanitize_table() -> dict[int, None]:
     return _SANITIZE_TABLE
 
 
-def _collapse_whitespace(text: str) -> str:
-    """Collapse every whitespace run to one space and trim the result."""
+def _collapse_whitespace(text: str, *, space_only: bool = False) -> str:
+    """Collapse every whitespace run to one space and trim the result.
+
+    With ``space_only`` the caller guarantees the only whitespace present is
+    ASCII space (see ``TextCleaner.clean``), so three C-level scans can prove
+    the text is already collapsed and return it without allocating the
+    split/join lists.
+    """
+    if space_only and not text.startswith(" ") and not text.endswith(" ") and "  " not in text:
+        return text
     return " ".join(text.split())
 
 
@@ -193,11 +201,16 @@ def _has_pictograph_before_parts(parts: list[str]) -> bool:
 
 def _sanitize_characters(text: str) -> str:
     """Fast path for :func:`_sanitize_characters_slow` using str.translate."""
+    return _sanitize_characters_prechecked(text, text.isprintable() and "\u034f" not in text)
+
+
+def _sanitize_characters_prechecked(text: str, printable_ok: bool) -> str:
     # Everything removed below is category C* (Cf, Cs, non-whitespace Cc),
     # hence non-printable — except U+034F, a printable Mn that is removed
-    # explicitly. Clean text (the common case) is returned without a copy;
-    # anything with a ZWJ or tag sequence is Cf and falls through.
-    if text.isprintable() and "\u034f" not in text:
+    # explicitly (folded into ``printable_ok`` by the caller). Clean text (the
+    # common case) is returned without a copy; anything with a ZWJ or tag
+    # sequence is Cf and falls through.
+    if printable_ok:
         return text
     if text.isascii():
         return text.translate(_ASCII_CONTROL_TABLE)
@@ -363,7 +376,9 @@ def _compile_alternation(rule_specs: tuple[tuple[str, str], ...]) -> re.Pattern[
                 parts.append(f"{prefix}(?:{inner})")
                 continue
         parts.append(f"(?P<{name}>{pattern})")
-    return re.compile("|".join(parts), re.UNICODE)
+    # Masking rules are matched case-insensitively (including Unicode case
+    # equivalents such as İ/ı), matching the original combined alternation.
+    return re.compile("|".join(parts), re.IGNORECASE | re.UNICODE)
 
 
 # Each rule has a necessary trigger: if none of the required trigger
@@ -410,7 +425,140 @@ _RULE_GROUPS: dict[str, tuple[str, str]] = {
     "reddit_subreddit": ("reddit", r"(?<![\w/])/?"),
 }
 
-_WWW_RE = re.compile(r"www\.", re.IGNORECASE)
+# All case spellings of the "www." URL prefix, most common first.
+_WWW_VARIANTS = ("www.", "WWW.", "Www.", "wWw.", "WWw.", "wWW.", "wwW.", "WwW.")
+
+# Local-part characters accepted by the email rule (including the Unicode
+# case-insensitive equivalents of "i"), plus the dot separator.
+_EMAIL_LOCAL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_%+-\u0130\u0131.")
+
+# Only the concrete built-in cleaners use the candidate scanner; a subclass
+# that adds or changes rules falls back to the full-pattern scan.
+_CANDIDATE_SCAN_CLEANER_TYPES: list[type] = []
+
+# Below this length a single combined-regex scan is faster than locating
+# candidate starts first.
+_CANDIDATE_SCAN_MIN_LENGTH = 256
+
+
+def _append_find_all(text: str, needle: str, out: list[int]) -> None:
+    start = 0
+    while True:
+        index = text.find(needle, start)
+        if index < 0:
+            return
+        out.append(index)
+        start = index + 1
+
+
+def _email_candidate_starts(text: str, at_positions: list[int]) -> list[int]:
+    """Positions that can start an email match ending at one of ``at_positions``."""
+    starts: list[int] = []
+    local_chars = _EMAIL_LOCAL_CHARS
+    for at in at_positions:
+        index = at - 1
+        if index < 0 or text[index] not in local_chars:
+            continue
+        run_start = index
+        index -= 1
+        while index >= 0 and text[index] in local_chars:
+            run_start = index
+            index -= 1
+        for start in range(run_start, at):
+            if text[start] == ".":
+                continue
+            if start == 0:
+                starts.append(start)
+                continue
+            previous = text[start - 1]
+            # Python's ``\w`` is exactly ``str.isalnum()`` plus underscore.
+            if not (previous.isalnum() or previous == "_" or previous in "@#"):
+                starts.append(start)
+    return starts
+
+
+def _candidate_positions(text: str, flags: int) -> list[int] | None:
+    """Return sorted positions where any built-in masking rule can start.
+
+    This is a superset of every possible match start for the enabled rules,
+    so anchored ``pattern.match(text, pos)`` calls in order reproduce the
+    combined-pattern leftmost-first scan exactly. ``None`` means the fast
+    lowercase scan is unavailable and the caller should use ``pattern.sub``.
+    """
+    positions: list[int] = []
+    at_positions: list[int] = []
+    if flags & _TRIGGER_MD_LINK:
+        # Markdown links start at "!" only when immediately followed by "[";
+        # adding the preceding "!" from each "[" avoids a separate scan.
+        start = 0
+        while True:
+            index = text.find("[", start)
+            if index < 0:
+                break
+            positions.append(index)
+            if index > 0 and text[index - 1] == "!":
+                positions.append(index - 1)
+            start = index + 1
+    if flags & _TRIGGER_LT:
+        _append_find_all(text, "<", positions)
+    if flags & _TRIGGER_AT:
+        start = 0
+        while True:
+            index = text.find("@", start)
+            if index < 0:
+                break
+            positions.append(index)
+            at_positions.append(index)
+            start = index + 1
+    if flags & _TRIGGER_COLON:
+        _append_find_all(text, ":", positions)
+
+    if flags & (_TRIGGER_URL | _TRIGGER_REDDIT):
+        lower = text.lower()
+        # The only codepoint whose lowercase mapping changes length is U+0130;
+        # with equal lengths every position maps one-to-one. (The long-s
+        # codepoint U+017F is handled explicitly in the https check below.)
+        if len(lower) != len(text):
+            return None
+        if flags & _TRIGGER_URL:
+            start = 0
+            while True:
+                index = lower.find("://", start)
+                if index < 0:
+                    break
+                if index >= 5 and (
+                    lower.startswith("https", index - 5, index)
+                    or (text[index - 1] == "\u017f" and lower.startswith("http", index - 5, index - 1))
+                ):
+                    positions.append(index - 5)
+                elif index >= 4 and lower.startswith("http", index - 4, index):
+                    positions.append(index - 4)
+                elif index >= 3 and lower.startswith("ftp", index - 3, index):
+                    positions.append(index - 3)
+                start = index + 3
+            start = 0
+            while True:
+                index = lower.find("www.", start)
+                if index < 0:
+                    break
+                positions.append(index)
+                start = index + 1
+        if flags & _TRIGGER_REDDIT:
+            for prefix in ("u/", "r/"):
+                start = 0
+                while True:
+                    index = lower.find(prefix, start)
+                    if index < 0:
+                        break
+                    positions.append(index)
+                    if index > 0 and text[index - 1] == "/":
+                        positions.append(index - 1)
+                    start = index + 1
+
+    if at_positions:
+        positions.extend(_email_candidate_starts(text, at_positions))
+    positions.sort()
+    return positions
 
 
 def _trigger_flags(text: str) -> int:
@@ -419,24 +567,31 @@ def _trigger_flags(text: str) -> int:
         flags |= _TRIGGER_AT
     if "<" in text:
         flags |= _TRIGGER_LT
-    if ":" in text:
+    has_colon = ":" in text
+    if has_colon:
         flags |= _TRIGGER_COLON
     if "](" in text:
         flags |= _TRIGGER_MD_LINK
     if len(text) < 1000:
-        # lower() is allocation-cheap on short texts.
+        # lower() is allocation-cheap on short texts. The "://" scan is
+        # skipped when there is no colon, and the u//r/ scans when there is
+        # no slash.
         lower = text.lower()
-        if "://" in text or "www." in lower:
+        if (has_colon and "://" in text) or "www." in lower:
             flags |= _TRIGGER_URL
-        if "u/" in lower or "r/" in lower:
+        if "/" in text and ("u/" in lower or "r/" in lower):
             flags |= _TRIGGER_REDDIT
     else:
-        # On long texts lower() costs more than the explicit case variants:
-        # u/r have only two cases each, and the regex covers every mixed-case
-        # spelling of "www." that the two literal checks miss.
-        if "://" in text or "www." in text or "WWW." in text or _WWW_RE.search(text):
+        # On long texts lower() and a case-insensitive regex search both cost
+        # more than explicit scans: u/r have only two cases each, every
+        # mixed-case spelling of "www." is listed in _WWW_VARIANTS, and the
+        # w/W presence guard (two memchr-speed scans) skips the variant scans
+        # entirely for texts without either letter.
+        if (has_colon and "://" in text) or (
+            ("w" in text or "W" in text) and any(variant in text for variant in _WWW_VARIANTS)
+        ):
             flags |= _TRIGGER_URL
-        if "u/" in text or "U/" in text or "r/" in text or "R/" in text:
+        if "/" in text and ("u/" in text or "U/" in text or "r/" in text or "R/" in text):
             flags |= _TRIGGER_REDDIT
     return flags
 
@@ -475,6 +630,7 @@ class TextCleaner:
     platform = "generic"
 
     def __init__(self) -> None:
+        self._candidate_scan = type(self) in _CANDIDATE_SCAN_CLEANER_TYPES
         rules = self._rules()
         self._replacements: dict[str, Replacement] = {rule.name: rule.replacement for rule in rules}
         self._dispatch_entries = _build_dispatch_entries(rules)
@@ -517,18 +673,27 @@ class TextCleaner:
         return self._base_rules(include_markdown=False) + self._platform_and_shortcode_rules()
 
     @staticmethod
+    def _pattern_for_flags(
+        specs: tuple[tuple[int | None, tuple[str, str]], ...],
+        cache: dict[int, re.Pattern[str] | None],
+        flags: int,
+    ) -> re.Pattern[str] | None:
+        try:
+            return cache[flags]
+        except KeyError:
+            pass
+        selected = tuple(spec for required, spec in specs if required is None or (flags & required) == required)
+        pattern = _compile_alternation(selected) if selected else None
+        cache[flags] = pattern
+        return pattern
+
+    @staticmethod
     def _pattern_for(
         specs: tuple[tuple[int | None, tuple[str, str]], ...],
         cache: dict[int, re.Pattern[str] | None],
         text: str,
     ) -> re.Pattern[str] | None:
-        flags = _trigger_flags(text)
-        if flags in cache:
-            return cache[flags]
-        selected = tuple(spec for required, spec in specs if required is None or (flags & required) == required)
-        pattern = _compile_alternation(selected) if selected else None
-        cache[flags] = pattern
-        return pattern
+        return TextCleaner._pattern_for_flags(specs, cache, _trigger_flags(text))
 
     def _replace_markdown(self, match: re.Match[str]) -> str:
         prefix = match.group("md_prefix")
@@ -561,23 +726,57 @@ class TextCleaner:
             raise TypeError("text must be a str")
 
         cap = MAX_TEXT_LENGTH
-        # Cap before masking, and again after NFKC in case normalization expanded
-        # ligatures/circled characters past the limit.
-        text = text[:cap]
-        text = unicodedata.normalize("NFKC", text)
-        text = text[:cap]
-        text = _sanitize_characters(text)
-        text = _collapse_whitespace(text)
+        # Cap before masking. NFKC is the identity on ASCII (and unicodedata
+        # would short-circuit it anyway via the cached ascii flag), so only
+        # non-ASCII text is normalized — and only that path can expand past
+        # the cap, hence the second, guarded slice.
+        if len(text) > cap:
+            text = text[:cap]
+        if not text.isascii():
+            text = unicodedata.normalize("NFKC", text)
+            if len(text) > cap:
+                text = text[:cap]
+        # Printable text contains no removable characters (all removals are
+        # category C*, plus U+034F which is excluded here) and its only
+        # possible whitespace is ASCII space, which lets the collapse stage
+        # skip its split/join when the text is already collapsed.
+        printable_ok = text.isprintable() and "\u034f" not in text
+        text = _sanitize_characters_prechecked(text, printable_ok)
+        text = _collapse_whitespace(text, space_only=printable_ok)
         # No post-mask collapse: replacements are whitespace-free tokens (or
         # verbatim matches containing no whitespace), so the collapsed form
         # above is preserved exactly.
         return self._mask(text)
 
     def _mask(self, text: str) -> str:
-        pattern = self._pattern_for(self._main_rule_specs, self._main_patterns, text)
+        flags = _trigger_flags(text)
+        pattern = self._pattern_for_flags(self._main_rule_specs, self._main_patterns, flags)
         if pattern is None:
             return text
+        if self._candidate_scan and len(text) >= _CANDIDATE_SCAN_MIN_LENGTH:
+            positions = _candidate_positions(text, flags)
+            if positions is not None:
+                parts: list[str] = []
+                last = 0
+                dispatch = self._dispatch_match
+                match = pattern.match
+                for position in positions:
+                    if position < last:
+                        continue
+                    found = match(text, position)
+                    if found is None:
+                        continue
+                    parts.append(text[last:position])
+                    parts.append(dispatch(found))
+                    last = found.end()
+                if not parts:
+                    return text
+                parts.append(text[last:])
+                return "".join(parts)
         return pattern.sub(self._dispatch_match, text)
+
+
+_CANDIDATE_SCAN_CLEANER_TYPES.append(TextCleaner)
 
 
 __all__ = [
