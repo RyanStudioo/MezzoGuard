@@ -121,9 +121,12 @@ guard.redact(text, replace={"violence": "[VIOLENCE]", "sexual": "[SEXUAL]"})
 
 ## Text cleaning
 
-`mezzoguard.cleaner` normalizes text and masks platform-specific references before
-it reaches a model. Normalization, link/email masking, and emoji handling are
-shared; each platform only adds its own mention rules.
+`mezzoguard.cleaner` normalizes text and masks platform-specific references
+before it reaches a model. Normalization, link/email masking, and emoji handling
+are shared; each platform only adds its own mention rules. Slur masking is
+opt-in via `mask_slurs=True` (default `False`). Cleaners hold a token-keyed
+ruleset used by `violates(text)` / `violation_names(text)` and, when enabled,
+by `clean()` itself.
 
 ```python
 from mezzoguard import AutoCleaner, DiscordCleaner, RedditCleaner, TwitterCleaner
@@ -146,20 +149,59 @@ specificity: Discord angle markup and mass pings first, then Reddit references,
 then Twitter/X handles. It does not need platform detection, and Discord
 protected constructs are consumed before the other rules can see inside them.
 
-The pipeline always runs NFKC normalization, invisible-character removal,
-whitespace collapse, a single masking pass, then a final whitespace collapse and
-trim. Only five synthetic tokens are emitted: `[LINK]`, `@ping`, `@mass`,
-`#chat`, and `:emoji:`. Real Unicode emoji (including ZWJ sequences, modifiers,
-keycaps, and flags) are preserved. Synthetic tokens are treated as opaque, so
-cleaning the output again is a no-op.
+The pipeline runs Unicode normalization (stripping non-emoji combining marks,
+variation selectors, and fillers, then NFKC), invisible-character removal,
+whitespace collapse, and a single masking pass. Synthetic tokens are `[LINK]`,
+`@ping`, `@mass`, `#chat`, and `:emoji:`; enabling `mask_slurs=True` adds
+`[slur]`. Real Unicode emoji (including ZWJ sequences, modifiers, keycaps, and
+flags) are preserved. Synthetic tokens are treated as opaque, so cleaning the
+output again is a no-op.
 
-Email addresses always collapse to the same `[LINK]` token as URLs. The rule set
-is standardized and cleaners take no configuration: Discord bare `@name` /
-`#channel` text is deliberately left alone, and emoji shortcodes always use the
-bundled table (known shortcodes are preserved, unknown ones become `:emoji:`).
+Email addresses (including `mailto:` links) always collapse to the same `[LINK]`
+token as URLs, and scheme-less domains/invites and common obfuscated schemes are
+masked too. With `mask_slurs=True`, seven fixed slur/bypass families (n-word,
+r-slur, f-slur, schizo, tranny, midget, chink) collapse to `[slur]`, including
+leetspeak, spacing, and invisible-character evasions; adjacent benign words stay
+untouched. Cleaning uses the standardized rule set and takes no per-rule
+configuration: Discord bare `@name` / `#channel` text is deliberately left
+alone, and emoji shortcodes always use the bundled table (known shortcodes are
+preserved, unknown alphabetic ones become `:emoji:`; numeric-only forms like
+`:100:` are preserved).
 
-Input is capped at 4,000 code points before masking. `clean_text(text, platform)`
-and `clean_auto`/`clean_discord`/`clean_reddit`/`clean_twitter` are convenience
+Check whether raw text violates any rule in the cleaner's rule set without
+modifying or truncating it:
+
+```python
+from mezzoguard import RuleSet, SLUR_RULESET, TextCleaner
+
+cleaner = TextCleaner()               # ruleset defaults to SLUR_RULESET
+cleaner.violates("hello n1gga")       # True
+cleaner.violation_names("hello n1gga")  # {"[slur]"}
+
+# Keys are replacement tokens; values are one or more patterns per token
+custom = TextCleaner(
+    ruleset=RuleSet({"[PROMO]": [r"\bbuy now\b", r"\bdiscount\b"]}),
+    mask_ruleset=True,
+)
+custom.violates("BUY NOW today")      # True
+custom.clean("BUY NOW today")         # "[PROMO] today"
+```
+
+`SLUR_RULESET` is the importable built-in flat preset. For severity tiers, use
+`SLUR_TIER_RULESET` with `mask_ruleset=True`; it emits `[slur:low]` for tier 1
+(`bitch`, `dyke`, `schizo`, `midget`) and `[slur:severe]` for tier 2 (n-word,
+r-slur, f-slur, tranny/trannie, chink/ching chong/chigga).
+`SLUR_TIER_1_RULESET`, `SLUR_TIER_2_RULESET`, `SLUR_TIER_ORDER`, `SLUR_TIERS`,
+`SLUR_LOW_TOKEN`, `SLUR_SEVERE_TOKEN`, and `slur_ruleset` are exported too.
+`slur_ruleset("low" | "high")` selects a ruleset at or above a minimum tier
+(`"high"` selects the severe tier); pass it to `TextCleaner(ruleset=...)` to
+set the flagging floor. `mask_slurs=True` applies the flat preset during `clean()`;
+`mask_ruleset=True` applies the cleaner's custom `ruleset`. Both default to
+`False`, and `violates()` checks the stored ruleset independently of masking. Use `violates()` on the raw row, not on cleaned output. Input and output of `clean()` are capped at 4,000 code points without
+splitting tokens, emoji, or Markdown delimiters, while `violates()` checks the
+full row.
+`clean_text(text, platform)` and
+`clean_auto`/`clean_discord`/`clean_reddit`/`clean_twitter` are convenience
 wrappers.
 
 ## Guarding function calls

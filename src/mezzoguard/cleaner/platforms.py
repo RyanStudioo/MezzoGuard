@@ -11,7 +11,9 @@ from __future__ import annotations
 import re
 
 from .base import (
+    _AT_RULE_PREFIX,
     _CANDIDATE_SCAN_CLEANER_TYPES,
+    _REDDIT_RULE_PREFIX,
     CHANNEL_TOKEN,
     EMOJI_TOKEN,
     MASS_PING_TOKEN,
@@ -25,19 +27,22 @@ from .base import (
 # ---------------------------------------------------------------------------
 
 # Mass pings are plain text, unlike other Discord markup. The lookarounds keep
-# "@everyone123", "x@everyone", and "@@everyone" untouched.
-_DISCORD_MASS_PING = r"(?<![\w@])@(?i:here|everyone)(?!\w)"
+# "@everyone123", "x@everyone", and "@@everyone" untouched while treating
+# Markdown underscore delimiters as boundaries.
+_DISCORD_MASS_PING = rf"{_AT_RULE_PREFIX}(?i:here|everyone)(?![^\W_])"
 _DISCORD_ROLE = r"<@&\d+>"
 _DISCORD_USER = r"<@!?\d+>"
 _DISCORD_CHANNEL = r"<#\d+>"
 # The ":emoji:" token is reserved: an angle construct produced by a generated
 # token must not be re-interpreted as a custom server emoji on a later pass.
-_DISCORD_CUSTOM_EMOJI = r"<(?!(?i:a?:emoji:))[aA]?:[A-Za-z0-9_~]+:\d+>"
+# Broad name/id shapes consume malformed/truncated custom-emoji forms whole so
+# the shortcode rule cannot rewrite only an inner part and leave a fragment.
+_DISCORD_CUSTOM_EMOJI = r"<(?!(?i:a?:emoji:))[aA]?:[A-Za-z0-9_~+\-]+:[A-Za-z0-9_-]*>"
 
-# Timestamps, slash commands, and the generic "<id:...>" construct are not
-# modified. This runs after the known markup rules and keeps the shortcode rule
-# from reaching inside leftover angle-bracket constructs such as "<id:foo:bar>".
-_DISCORD_PROTECTED_MARKUP = r"<(?:[tT]:\d+(?::[tTdDfFR])?|/[^<>\s]+|[A-Za-z][A-Za-z0-9_]*:[^<>\s]+)>"
+# Timestamps, slash commands, and the simple "<id:...>" construct are not
+# modified. Unknown "<word:...>" constructs are not protected wholesale, so
+# URLs or mass pings inside them are still masked.
+_DISCORD_PROTECTED_MARKUP = r"<(?:[tT]:\d+(?::[tTdDfFR])?|/[^<>\s]+|[iI][dD]:[A-Za-z0-9_=-]+)>"
 
 
 def _replace_protected_markup(match: re.Match[str]) -> str:
@@ -77,10 +82,11 @@ class DiscordCleaner(TextCleaner):
 # ---------------------------------------------------------------------------
 
 # The optional leading slash is inside the rule so "/u/name" collapses as a
-# whole instead of leaving a stray slash behind. Both boundaries reject word
-# characters and slashes, keeping names inside longer paths intact.
-_REDDIT_USER = r"(?<![\w/])/?[uU]/[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?![\w/])"
-_REDDIT_SUBREDDIT = r"(?<![\w/])/?[rR]/[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?![\w/])"
+# whole instead of leaving a stray slash behind. Both boundaries reject
+# alphanumeric characters and slashes (but allow Markdown underscores),
+# keeping names inside longer paths intact while matching `_u/name_`.
+_REDDIT_USER = rf"{_REDDIT_RULE_PREFIX}[uU]/[A-Za-z0-9](?:[A-Za-z0-9_-]{{0,30}}[A-Za-z0-9-])?(?!/)(?![^\W_])"
+_REDDIT_SUBREDDIT = rf"{_REDDIT_RULE_PREFIX}[rR]/[A-Za-z0-9](?:[A-Za-z0-9_-]{{0,30}}[A-Za-z0-9-])?(?!/)(?![^\W_])"
 
 
 def _reddit_rules() -> list[Rule]:
@@ -109,10 +115,11 @@ class RedditCleaner(TextCleaner):
 # ---------------------------------------------------------------------------
 
 # Email addresses and URLs are consumed by earlier shared rules. The lookbehind
-# additionally protects "@@name" and any handle directly attached to a word.
-# Handles beginning with an emitted token are reserved so token text is never
-# extended.
-_TWITTER_HANDLE = r"(?<![\w@])@(?!(?i:ping|mass))[A-Za-z0-9_]{1,15}(?!\w)"
+# additionally protects "@@name" and any handle directly attached to a word,
+# while allowing Markdown underscore delimiters. Handles beginning with an
+# emitted token are reserved so token text is never extended, and a trailing
+# underscore is left as a Markdown delimiter instead of being swallowed.
+_TWITTER_HANDLE = rf"{_AT_RULE_PREFIX}(?!(?i:ping|mass))[A-Za-z0-9_]{{0,14}}[A-Za-z0-9](?![^\W_])"
 
 
 def _twitter_rules() -> list[Rule]:
