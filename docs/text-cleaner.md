@@ -318,17 +318,21 @@ them:
 | `mailto:foo@example.com` | `[LINK]` |
 
 The base cleaner masks any `scheme://` form (`http://`, `https://`, `ws://`,
-`ssh://`, `file://`, …), `www.` hosts, the colon forms `http:`, `https:`,
-`ftp:`, `mailto:`, plus `javascript:`/`data:`/`vbscript:` and obfuscated
-`hxxp(s):` forms (other colon schemes such as `tel:` are preserved). Look-alike
+`ssh://`, `file://`, …), `www.` hosts with a hostname after the dot, the colon
+forms `http:`, `https:`, `ftp:`, `mailto:`, plus
+`javascript:`/`data:`/`vbscript:` and obfuscated `hxxp(s):` forms when they
+have a payload (other colon schemes such as `tel:` are preserved). Bare
+scheme-only strings such as `http:`, `mailto:`, and `www.` are left unchanged
+rather than leaving a dangling punctuation artifact. Look-alike
 letters in colon schemes are accepted too (`һttp:example.com`). Bare
 scheme-less hosts (`example.com`, `bit.ly/…`, `youtu.be/…`, IPv4/IPv6 literals,
 `localhost`), protocol-relative `//example.com`, spaced/double-dot domains,
 and obfuscated dots (`example[.]com`, `example .com`, `example..com`) are not
 masked by the shared rules. `DiscordCleaner` (and therefore `AutoCleaner`) adds
 a single bare-domain exception for `discord.gg` invites, including paths such
-as `discord.gg/abc123`; `discord.com/invite/...`, `dsc.gg`, and similar hosts
-stay untouched unless they include an explicit link form.
+as `discord.gg/abc123` and balanced path parentheses; `discord.com/invite/...`,
+`dsc.gg`, and similar hosts stay untouched unless they include an explicit link
+form, and an `@discord.gg` handle is not partially masked.
 
 Email addresses — including quoted local parts, apostrophe local parts
 (`o'brien@example.com`), Unicode domains, spaced-dot forms

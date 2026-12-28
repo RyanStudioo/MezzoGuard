@@ -25,7 +25,7 @@ from .base import (
     Rule,
     TextCleaner,
 )
-from .rules.links import trim_url_suffix
+from .rules.links import _URL_BODY, trim_url_suffix
 
 # ---------------------------------------------------------------------------
 # Discord
@@ -75,7 +75,7 @@ _DISCORD_PROTECTED_MARKUP = (
 # Discord auto-links bare ``discord.gg`` invites even without a scheme or
 # ``www.`` prefix. This is the only bare-domain exception in the Discord
 # cleaner; generic scheme-less domains stay untouched everywhere else.
-_DISCORD_INVITE = r"(?<![^\W_])(?<![:/])discord\.gg(?:/[^\s<>()\[\]{}]*)?(?![^\W_])"
+_DISCORD_INVITE = rf"(?<![^\W_])(?<![:/@])discord\.gg(?:/{_URL_BODY}|/)?(?![^\W_])"
 
 
 def _replace_protected_markup(match: re.Match[str]) -> str:

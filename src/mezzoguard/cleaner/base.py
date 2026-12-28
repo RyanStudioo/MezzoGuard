@@ -768,7 +768,7 @@ def _grapheme_start(text: str, cut: int) -> int:
 _DELIMITER_CHARS = frozenset("*_~`|")
 _URL_SCHEME_BACKOFF_RE = re.compile(
     r"(?i)(?:https?|hxxps?|ftp|mailto|javascript|data|vbscript):(?://)?"
-    r"|www\.|//"
+    r"|www\."
     r"|[^\W\d_](?:[^\W_]|[+.\-])*(?<!https)(?<!http)(?<!hxxps)(?<!hxxp)(?<!ftp)://"
 )
 
@@ -830,7 +830,7 @@ def _backoff_url_scheme(text: str, cut: int) -> int:
         end = window_start + match.end()
         if start >= cut:
             break
-        if end <= cut:
+        if end < cut:
             continue
         if any(char.isspace() for char in text[start:cut]):
             continue

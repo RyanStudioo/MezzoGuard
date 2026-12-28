@@ -2015,6 +2015,50 @@ def test_extended_email_and_ipv6_forms_are_masked(generic, text, expected):
     assert generic.clean(text) == expected
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http:",
+        "https:",
+        "ftp:",
+        "mailto:",
+        "javascript:",
+        "data:",
+        "vbscript:",
+        "www.",
+        "www..com",
+    ],
+)
+def test_incomplete_schemes_and_empty_www_are_preserved(generic, text):
+    assert generic.clean(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("https://example.com/a(b", LINK_TOKEN),
+        ("https://example.com/a(b(c))", LINK_TOKEN),
+        ("https://example.com/a_(b)).", f"{LINK_TOKEN})."),
+        ("(http://example.com)next", f"({LINK_TOKEN})next"),
+    ],
+)
+def test_url_path_parentheses_and_brackets_are_consistent(generic, text, expected):
+    assert generic.clean(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("discord.gg/abc_(def)", LINK_TOKEN),
+        ("discord.gg/a(b", LINK_TOKEN),
+        ("discord.gg/", LINK_TOKEN),
+        ("@discord.gg", "@discord.gg"),
+    ],
+)
+def test_discord_invite_parentheses_and_at_prefix(discord, text, expected):
+    assert discord.clean(text) == expected
+
+
 @pytest.mark.parametrize("text", ["1.2.3.4.5", "999.999.999.999"])
 def test_partial_or_invalid_ipv4_is_not_masked(generic, text):
     assert generic.clean(text) == text
@@ -2094,7 +2138,7 @@ def test_malformed_emoji_tag_sequence_does_not_leak_format_characters(generic):
         ("x" * 3996 + "foo__bar" + "yyyyy", "x" * 3996 + "foo"),
         ("x" * 3998 + "https://example.com", "x" * 3998),
         ("x" * 3998 + "www.example.com", "x" * 3998),
-        ("x" * 3999 + "//example.com", "x" * 3999),
+        ("x" * 3999 + "//example.com", "x" * 3999 + "/"),
         ("x" * 3990 + "javascript:alert(1)", "x" * 3990),
     ],
 )

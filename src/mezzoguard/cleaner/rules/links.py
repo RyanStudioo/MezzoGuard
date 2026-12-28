@@ -47,12 +47,20 @@ EMAIL_PATTERN = rf"(?<![^\W_])(?<!@)(?<!#){_EMAIL_CORE}(?![^\W_])"
 _COLON_SCHEMES = _with_confusables(r"https?|hxxps?|ftp|javascript|data|vbscript|mailto")
 _SCHEME = (
     r"(?i:[^\W\d_](?:[^\W_]|[+.\-])*(?<!https)(?<!http)(?<!hxxps)(?<!hxxp)(?<!ftp)://"
-    rf"|(?:{_COLON_SCHEMES}):[ \t]*|www\.)"
+    rf"|(?:{_COLON_SCHEMES}):[ \t]*|www\.(?=[^\W_]))"
 )
 # URL bodies stop at unbalanced closing brackets rather than swallowing the
 # rest of the message. Balanced parentheses/brackets/braces commonly appear in
-# paths (``Foo_(bar)``, ``[::1]``) and are kept as part of the link.
-_URL_BODY = r"(?:(?:[^\s<>()\[\]{}]++|\([^\s<>()]*\)|\[[^\s<>\[\]]*\]|\{[^\s<>{}]*\})*)"
+# paths (``Foo_(bar)``, ``[::1]``) and are kept as part of the link. An
+# unmatched opening parenthesis is also consumed so an incomplete path like
+# ``/a(b`` does not leak its tail; an unmatched closing bracket typically
+# terminates the link (``(http://x.com)next``).
+_PAREN_PAIR_1 = r"\([^\s<>()]*\)"
+_PAREN_PAIR_2 = rf"\([^\s<>()]*(?:{_PAREN_PAIR_1}[^\s<>()]*)*\)"
+_PAREN_PAIR_3 = rf"\([^\s<>()]*(?:{_PAREN_PAIR_2}[^\s<>()]*)*\)"
+_URL_BODY = (
+    rf"(?:(?:[^\s<>()\[\]{{}}]++|{_PAREN_PAIR_3}|\([^\s<>()]*|\[[^\s<>\[\]]*\]|\{{[^\s<>{{}}]*\}})+)"
+)
 
 # Autolinks use the same explicit schemes and email shape as bare URLs/emails.
 # Bare scheme-less hosts are not autolinks here; browsers, chat clients, and
