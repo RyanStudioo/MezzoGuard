@@ -5,59 +5,86 @@ from __future__ import annotations
 import re
 
 from ..shortcodes import KNOWN_SHORTCODES
+from .slurs import _with_confusables
 from .tokens import EMOJI_TOKEN, LINK_TOKEN
 
-# Shared host/domain pieces. ``_DOT`` covers the common bracket/parenthesis
-# obfuscations, and ``_TLD`` requires a letter so numeric versions/times are not
-# mistaken for scheme-less domains.
-_DOMAIN_LABEL = r"[^\W_](?:[\w-]*[^\W_])?"
-_DOMAIN_DOT = r"(?:\.|\[\.\]|\(\.\)|\[dot\])"
+# Shared email/domain pieces. ``_DOMAIN_DOT`` covers bracket/parenthesis
+# obfuscations, look-alike dots, and numeric HTML entities; ``_TLD`` requires
+# a letter so numeric versions/times are not mistaken for domains.
+_DOMAIN_DOT = r"(?:\.\.+|\.|\[\.\]|\(\.\)|\[dot\]|[\u00b7\u2022\u2027\u2219\u22c5\u3002\u30fb\uff65]|&#46;|&#x2e;)"
 _TLD = r"[^\W\d_]{1,63}"
-_DOMAIN = rf"(?:{_DOMAIN_LABEL}{_DOMAIN_DOT})+{_TLD}"
-_IPV4 = r"(?:\d{1,3}\.){3}\d{1,3}"
-_HOST = rf"(?:{_IPV4}|{_DOMAIN}|(?i:localhost))"
+_IPV4_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+_IPV4 = rf"(?:{_IPV4_OCTET}\.){{3}}{_IPV4_OCTET}(?!\.\d)"
 
-_EMAIL_LOCAL_PART = r"(?:\"(?:[^\"\\\r\n<>]|\\.)*\"|(?:[^\W_]|[-+%'])(?:[\w%+\-.]*))"
+_EMAIL_LOCAL_PART = r"(?:\"(?:[^\"\\\r\n<>]|\\.)*\"|(?:[^\W_]|[-+%'])(?:[\w%+\-.]|')*)"
 _EMAIL_DOMAIN_LABEL = r"\w(?:[\w-]*\w)?"
+# Email domains additionally tolerate repeated dots and spaced dots
+# (``foo@exam..ple.com``, ``foo@example .com``).
+_EMAIL_DOMAIN_DOT = rf"(?:[ \t]*(?:{_DOMAIN_DOT})[ \t]*|\.\.+)"
 _EMAIL_DOMAIN = (
-    rf"(?:\[[0-9A-Fa-f:.]+\]|{_IPV4}|(?i:localhost)"
-    rf"|(?:{_EMAIL_DOMAIN_LABEL}{_DOMAIN_DOT})+{_TLD})"
+    rf"(?:\[(?:IPv6:)?[0-9A-Fa-f:.]+\]|{_IPV4}|(?i:localhost)"
+    rf"|(?:{_EMAIL_DOMAIN_LABEL}{_EMAIL_DOMAIN_DOT})+{_TLD})"
 )
 _EMAIL_CORE = (
-    rf"{_EMAIL_LOCAL_PART}@(?!(?i:ping|mass)){_EMAIL_DOMAIN}"
-    rf"(?:@(?!(?i:ping|mass)){_EMAIL_DOMAIN})*"
+    rf"{_EMAIL_LOCAL_PART}@{_EMAIL_DOMAIN}"
+    rf"(?:@{_EMAIL_DOMAIN})*"
 )
-EMAIL_PATTERN = rf"(?<![^\W_])(?<!@)(?<!#){_EMAIL_CORE}(?![^\W_])(?!@)"
+EMAIL_PATTERN = rf"(?<![^\W_])(?<!@)(?<!#){_EMAIL_CORE}(?![^\W_])"
 
-# Autolinks use the same well-known schemes (including mailto and obfuscated
-# http/hxxp) and email shape as bare URLs/emails. Allowing an inner "<" lets a
-# first pass consume markup nested inside the angle construct and prevents a
-# later pass from turning it into a new autolink.
-AUTOLINK_PATTERN = (
-    r"<(?:"
-    r"(?i:(?:https?|hxxps?|ftp)://|(?:https?|hxxps?|ftp):|mailto:|www\.)[^\s>]++"
-    rf"|//{_HOST}(?::\d+)?(?:/[^\s>]*)?|{_DOMAIN}|{_EMAIL_CORE}"
-    r")>"
+# Any ``scheme://`` form is a link; colon-only schemes stay whitelisted
+# (obfuscated http/hxxp/ftp plus the executable ``javascript:``/``data:``/
+# ``vbscript:`` forms) so prose such as ``tel:+15551234`` or ``note: this``
+# is not swallowed.
+# The generic branch must not end in a well-known scheme name: otherwise
+# ``foohttps://`` would be consumed from ``foo`` instead of leaving the leading
+# word characters visible (``foo[LINK]``).
+# The generic branch accepts Unicode letters, so a homoglyph scheme such as
+# "һttp://" (Cyrillic һ) is still consumed whole instead of leaving the
+# scheme text visible around the masked host.
+# Colon-only schemes also accept look-alike letters (for example Cyrillic
+# "һttp:" or Greek "httρ:") so a homoglyph scheme cannot leave its prefix
+# visible around a masked host.
+_COLON_SCHEMES = _with_confusables(r"https?|hxxps?|ftp|javascript|data|vbscript|mailto")
+_SCHEME = (
+    r"(?i:[^\W\d_](?:[^\W_]|[+.\-])*(?<!https)(?<!http)(?<!hxxps)(?<!hxxp)(?<!ftp)://"
+    rf"|(?:{_COLON_SCHEMES}):[ \t]*|www\.)"
 )
+# URL bodies stop at unbalanced closing brackets rather than swallowing the
+# rest of the message. Balanced parentheses/brackets/braces commonly appear in
+# paths (``Foo_(bar)``, ``[::1]``) and are kept as part of the link.
+_URL_BODY = r"(?:(?:[^\s<>()\[\]{}]++|\([^\s<>()]*\)|\[[^\s<>\[\]]*\]|\{[^\s<>{}]*\})*)"
+
+# Autolinks use the same explicit schemes and email shape as bare URLs/emails.
+# Bare scheme-less hosts are not autolinks here; browsers, chat clients, and
+# Markdown renderers vary widely on auto-linking ``example.com`` without a
+# scheme or ``www.`` prefix.
+AUTOLINK_PATTERN = rf"<(?:{_SCHEME}{_URL_BODY}|{_EMAIL_CORE})>"
 
 # URLs are matched before emails: an address-like userinfo component inside a
 # URL (or a URL containing "@") must be consumed as one link, not as an email.
 # A URL immediately after a word character is still masked (the leading word
 # character is left visible, but no URL leaks). Underscores are Markdown
-# delimiters, not word-boundary blockers, and scheme-less domains/invites and
-# common obfuscations are masked too.
-BARE_URL_PATTERN = (
-    r"(?i:(?:https?|hxxps?|ftp)://|(?:https?|hxxps?|ftp):|mailto:|www\.)[^\s<>]++"
-    rf"|//{_HOST}(?::\d+)?(?:/[^\s<>]*)?"
-    rf"|(?<![^\W_])(?<!@)(?<!\.)(?<!#){_HOST}(?::\d+)?(?!@)(?:/[^\s<>]*)?(?![^\W_])(?!@)"
-)
+# delimiters, not word-boundary blockers. Only explicit link forms are masked:
+# schemes (``scheme://``, colon schemes), ``www.``, and email addresses.
+BARE_URL_PATTERN = rf"{_SCHEME}{_URL_BODY}"
 
-# Requires at least one letter in the name, so clock times ("12:30:45") and
+# Requires at least one letter in each name, so clock times ("12:30:45") and
 # numeric ratios cannot match. URL scheme names are excluded so ":https:" in
 # e.g. "<foo:https://...>" does not steal the match from the URL rule. The
-# trailing lookahead prevents a shortcode from consuming the leading colon of
-# an emitted ":emoji:" token.
-SHORTCODE_PATTERN = r":(?!(?i:https?|hxxps?|ftp|mailto):)(?=[A-Za-z0-9_+\-]*[A-Za-z])[A-Za-z0-9_+\-]++:(?!(?i:emoji:))"
+# whole colon-sharing chain (":blob:cat:") is matched at once so a shared
+# colon does not leave the second shortcode broken/visible. Names accept
+# Unicode letters, so ":blobcаt:" (Cyrillic а) is consumed as a shortcode
+# (and, not being in the known table, becomes ``:emoji:``) instead of leaking.
+# A leading colon preceded by another colon is C++ scope resolution
+# (``std::vector::size``), not a shortcode. The trailing word-character guard
+# is intentionally omitted so a shortcode adjacent to a URL/email is masked in
+# the same pass rather than only after that neighbor becomes a token.
+_SHORTCODE_NAME = r"[\w.+\-]*[^\W\d_][\w.+\-]*"
+SHORTCODE_PATTERN = (
+    rf"(?<![^\W_]):(?!(?i:https?|hxxps?|ftp|mailto):)"
+    rf"(?:(?!(?i:https?|hxxps?|ftp|mailto):){_SHORTCODE_NAME}:)+(?![^\W_])"
+)
+_SHORTCODE_BEFORE_COLON_PATTERN = re.compile(rf"(?<![^\W_]):(?:(?!(?i:https?|hxxps?|ftp|mailto):){_SHORTCODE_NAME}:)+$")
 ANGLE_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 
 _TRAILING_URL_PUNCTUATION = frozenset(
@@ -102,16 +129,23 @@ def replace_shortcode(match: re.Match[str]) -> str:
     # prefix ("<id:foo:...") is part of that construct's prefix, not a
     # standalone emoji shortcode; preserve it so inner mentions/URLs can still
     # be masked without rewriting the prefix.
+    whole = match.group("shortcode")
     prefix = match.string[: match.start()]
+    if prefix.endswith(":") and not _SHORTCODE_BEFORE_COLON_PATTERN.search(prefix):
+        # A colon immediately after a word/colon pair is C++ scope resolution
+        # (``std::vector::size``), not an emoji shortcode. Adjacent shortcodes
+        # (``:zz::zz:``) are recognized because the prefix ends with a complete
+        # shortcode.
+        return whole
     if prefix.endswith("<"):
-        return match.group(0)
+        return whole
     last_lt = prefix.rfind("<")
     if last_lt != -1 and ">" not in prefix[last_lt:] and ANGLE_PREFIX.match(prefix[last_lt + 1 :]):
-        return match.group(0)
-    name = match.group("shortcode")[1:-1].lower()
-    if name in KNOWN_SHORTCODES:
-        return match.group(0)
-    return EMOJI_TOKEN
+        return whole
+    names = whole[1:-1].split(":")
+    if all(name.lower() in KNOWN_SHORTCODES for name in names):
+        return whole
+    return "".join(f":{name}:" if name.lower() in KNOWN_SHORTCODES else EMOJI_TOKEN for name in names)
 
 
 __all__ = [

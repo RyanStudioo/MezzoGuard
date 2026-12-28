@@ -8,8 +8,10 @@ from __future__ import annotations
 # masked, and replaces the destination/title with the link token.
 MARKDOWN_LINK_PATTERN = (
     # The [LINK] guard sits inside md_prefix so it is only evaluated at a
-    # "[" (or "![") position instead of at every character.
-    r"(?P<md_prefix>!?\[(?!(?i:LINK)\]\())"
+    # "[" (or "![") position instead of at every character. A word character
+    # immediately before the bracket is code indexing/calling syntax
+    # (``items[index](value)``), not a Markdown link.
+    r"(?<![^\W_])(?P<md_prefix>!?\[(?!(?i:LINK)\]\())"
     r"(?P<md_text>[^\[\]\n]*)"
     r"\]\("
     # Prefer a properly balanced destination, then fall back to "anything up to

@@ -11,38 +11,71 @@ from __future__ import annotations
 import re
 
 from .base import (
+    _ANGLE_LEFT_CHARS,
+    _ANGLE_RIGHT_CHARS,
     _AT_RULE_PREFIX,
     _CANDIDATE_SCAN_CLEANER_TYPES,
     _REDDIT_RULE_PREFIX,
+    _REDDIT_SLASH_CHARS,
     CHANNEL_TOKEN,
     EMOJI_TOKEN,
+    LINK_TOKEN,
     MASS_PING_TOKEN,
     USER_MENTION_TOKEN,
     Rule,
     TextCleaner,
 )
+from .rules.links import trim_url_suffix
 
 # ---------------------------------------------------------------------------
 # Discord
 # ---------------------------------------------------------------------------
 
-# Mass pings are plain text, unlike other Discord markup. The lookarounds keep
-# "@everyone123", "x@everyone", and "@@everyone" untouched while treating
-# Markdown underscore delimiters as boundaries.
-_DISCORD_MASS_PING = rf"{_AT_RULE_PREFIX}(?i:here|everyone)(?![^\W_])"
-_DISCORD_ROLE = r"<@&\d+>"
-_DISCORD_USER = r"<@!?\d+>"
-_DISCORD_CHANNEL = r"<#\d+>"
+# Mass pings are plain text, unlike other Discord markup. They are matched as
+# exact literal text only ("@here"/"@everyone", case-insensitively after NFKC
+# normalization) — not with look-alike letters or separators — because Discord
+# itself only triggers the ping for the exact token; a homoglyph such as
+# "@еveryone" does not ping anyone and is deliberately left alone here. The
+# lookarounds keep "@everyone123", "x@everyone", and "@@everyone" untouched
+# while treating Markdown underscore delimiters as boundaries; chained
+# "@everyone@user" is consumed as one token so the second "@" cannot hide
+# behind the first.
+_DISCORD_MASS_PING = rf"{_AT_RULE_PREFIX}(?i:here|everyone)(?:@[\w]+)*(?![^\W_])"
+# Snowflake ids are decimal digits; ``\d`` already covers non-ASCII decimal
+# digits (Arabic-Indic, Devanagari, …), and the extra ranges cover circled /
+# dingbat digit glyphs that NFKC does not fold (double-circled ⓵, dingbat
+# negative-circled ❶, circled sans ➀).
+_ID_DIGITS = r"(?:\d|[\u24f5-\u24fe\u2776-\u277f\u2780-\u2789\u24ff])"
+_LT = rf"[{_ANGLE_LEFT_CHARS}]"
+_GT = rf"[{_ANGLE_RIGHT_CHARS}]"
+_ANGLE_BODY = rf"[^{_ANGLE_LEFT_CHARS}{_ANGLE_RIGHT_CHARS}\s]"
+# Malformed mentions/channels (trailing junk or whitespace before ``>``) are
+# consumed whole too, so ``<@123abc>`` and ``<@123 >`` cannot leak fragments.
+_ANGLE_TAIL = rf"[^{_ANGLE_RIGHT_CHARS}\n]*"
+_DISCORD_ROLE = rf"{_LT}@&{_ID_DIGITS}+{_ANGLE_TAIL}{_GT}"
+_DISCORD_USER = rf"{_LT}@!?{_ID_DIGITS}+{_ANGLE_TAIL}{_GT}"
+_DISCORD_CHANNEL = rf"{_LT}#{_ID_DIGITS}+{_ANGLE_TAIL}{_GT}"
 # The ":emoji:" token is reserved: an angle construct produced by a generated
 # token must not be re-interpreted as a custom server emoji on a later pass.
 # Broad name/id shapes consume malformed/truncated custom-emoji forms whole so
 # the shortcode rule cannot rewrite only an inner part and leave a fragment.
-_DISCORD_CUSTOM_EMOJI = r"<(?!(?i:a?:emoji:))[aA]?:[A-Za-z0-9_~+\-]+:[A-Za-z0-9_-]*>"
+# The closing angle bracket is optional so an unclosed malformed form
+# (``<:smile:123``) is still consumed rather than leaking a piece.
+_DISCORD_CUSTOM_EMOJI = rf"{_LT}(?!(?i:a?:emoji:))[aA]?:[\w~+\-]+:[A-Za-z0-9_-]*{_GT}?"
 
 # Timestamps, slash commands, and the simple "<id:...>" construct are not
 # modified. Unknown "<word:...>" constructs are not protected wholesale, so
-# URLs or mass pings inside them are still masked.
-_DISCORD_PROTECTED_MARKUP = r"<(?:[tT]:\d+(?::[tTdDfFR])?|/[^<>\s]+|[iI][dD]:[A-Za-z0-9_=-]+)>"
+# URLs or mass pings inside them are still masked. The slash branch is
+# tempered so it cannot shield a ``://`` URL or an ``@`` mention/email that
+# someone embeds after the slash (``</x:https://evil.com>``, ``</x:@here>``).
+_DISCORD_PROTECTED_MARKUP = (
+    rf"{_LT}(?:[tT]:\d+(?::[tTdDfFR])?|/(?:(?!://|@){_ANGLE_BODY})+|[iI][dD]:[A-Za-z0-9_=-]+){_GT}"
+)
+
+# Discord auto-links bare ``discord.gg`` invites even without a scheme or
+# ``www.`` prefix. This is the only bare-domain exception in the Discord
+# cleaner; generic scheme-less domains stay untouched everywhere else.
+_DISCORD_INVITE = r"(?<![^\W_])(?<![:/])discord\.gg(?:/[^\s<>()\[\]{}]*)?(?![^\W_])"
 
 
 def _replace_protected_markup(match: re.Match[str]) -> str:
@@ -51,8 +84,14 @@ def _replace_protected_markup(match: re.Match[str]) -> str:
     return match.group(0)
 
 
+def _replace_discord_invite(match: re.Match[str]) -> str:
+    _trimmed, suffix = trim_url_suffix(match.group(0))
+    return LINK_TOKEN + suffix
+
+
 def _discord_rules() -> list[Rule]:
     return [
+        Rule("discord_invite", _DISCORD_INVITE, _replace_discord_invite),
         Rule("discord_mass_ping", _DISCORD_MASS_PING, MASS_PING_TOKEN),
         Rule("discord_role", _DISCORD_ROLE, USER_MENTION_TOKEN),
         Rule("discord_user", _DISCORD_USER, USER_MENTION_TOKEN),
@@ -85,8 +124,15 @@ class DiscordCleaner(TextCleaner):
 # whole instead of leaving a stray slash behind. Both boundaries reject
 # alphanumeric characters and slashes (but allow Markdown underscores),
 # keeping names inside longer paths intact while matching `_u/name_`.
-_REDDIT_USER = rf"{_REDDIT_RULE_PREFIX}[uU]/[A-Za-z0-9](?:[A-Za-z0-9_-]{{0,30}}[A-Za-z0-9-])?(?!/)(?![^\W_])"
-_REDDIT_SUBREDDIT = rf"{_REDDIT_RULE_PREFIX}[rR]/[A-Za-z0-9](?:[A-Za-z0-9_-]{{0,30}}[A-Za-z0-9-])?(?!/)(?![^\W_])"
+# Names accept Unicode letters/digits, so look-alike glyphs (``u/аlice`` with
+# a Cyrillic а, ``r/ρython``) mask the same way as ASCII names; a trailing
+# underscore is still left as a Markdown delimiter.
+# The slash itself also accepts fraction/division-slash look-alikes.
+_REDDIT_SLASH = rf"[{_REDDIT_SLASH_CHARS}]"
+_REDDIT_USER = rf"{_REDDIT_RULE_PREFIX}[uU]{_REDDIT_SLASH}[^\W_](?:[\w-]*(?:[^\W_]|-))?(?!{_REDDIT_SLASH})(?![^\W_])"
+_REDDIT_SUBREDDIT = (
+    rf"{_REDDIT_RULE_PREFIX}[rR]{_REDDIT_SLASH}[^\W_](?:[\w-]*(?:[^\W_]|-))?(?!{_REDDIT_SLASH})(?![^\W_])"
+)
 
 
 def _reddit_rules() -> list[Rule]:
@@ -116,10 +162,17 @@ class RedditCleaner(TextCleaner):
 
 # Email addresses and URLs are consumed by earlier shared rules. The lookbehind
 # additionally protects "@@name" and any handle directly attached to a word,
-# while allowing Markdown underscore delimiters. Handles beginning with an
-# emitted token are reserved so token text is never extended, and a trailing
-# underscore is left as a Markdown delimiter instead of being swallowed.
-_TWITTER_HANDLE = rf"{_AT_RULE_PREFIX}(?!(?i:ping|mass))[A-Za-z0-9_]{{0,14}}[A-Za-z0-9](?![^\W_])"
+# while allowing Markdown underscore delimiters. Handles that are exactly an
+# emitted token ("@ping"/"@mass") are reserved so token text is never
+# extended, but longer handles merely starting with those letters
+# ("@pingpong") are still masked. A trailing underscore is left as a Markdown
+# delimiter instead of being swallowed, and separator-free chains
+# ("@alice@bob") are consumed as one mention so the second handle cannot hide
+# behind the first.
+# Handles accept Unicode letters/digits (``[\w]``), so Cyrillic/Greek/
+# small-cap look-alikes (``@аlice``, ``@ɴame``) mask like ASCII handles; ASCII
+# handles are unaffected, as are the trailing-underscore and chain rules.
+_TWITTER_HANDLE = rf"{_AT_RULE_PREFIX}(?!(?i:ping|mass)(?![^\W_]))[\w]*[^\W_](?:@[\w]+)*(?![^\W_])"
 
 
 def _twitter_rules() -> list[Rule]:

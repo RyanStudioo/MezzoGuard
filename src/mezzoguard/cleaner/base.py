@@ -91,20 +91,172 @@ def _collapse_whitespace(text: str, *, space_only: bool = False) -> str:
     return " ".join(text.split())
 
 
+_EXTENDED_PICTOGRAPHIC_RANGES = (
+    (0x00A9, 0x00A9),
+    (0x00AE, 0x00AE),
+    (0x203C, 0x203C),
+    (0x2049, 0x2049),
+    (0x2122, 0x2122),
+    (0x2139, 0x2139),
+    (0x2194, 0x2199),
+    (0x21A9, 0x21AA),
+    (0x231A, 0x231B),
+    (0x2328, 0x2328),
+    (0x23CF, 0x23CF),
+    (0x23E9, 0x23F3),
+    (0x23F8, 0x23FA),
+    (0x24C2, 0x24C2),
+    (0x25AA, 0x25AB),
+    (0x25B6, 0x25B6),
+    (0x25C0, 0x25C0),
+    (0x25FB, 0x25FE),
+    (0x2600, 0x2604),
+    (0x260E, 0x260E),
+    (0x2611, 0x2611),
+    (0x2614, 0x2615),
+    (0x2618, 0x2618),
+    (0x261D, 0x261D),
+    (0x2620, 0x2620),
+    (0x2622, 0x2623),
+    (0x2626, 0x2626),
+    (0x262A, 0x262A),
+    (0x262E, 0x262F),
+    (0x2638, 0x263A),
+    (0x2640, 0x2640),
+    (0x2642, 0x2642),
+    (0x2648, 0x2653),
+    (0x265F, 0x2660),
+    (0x2663, 0x2663),
+    (0x2665, 0x2666),
+    (0x2668, 0x2668),
+    (0x267B, 0x267B),
+    (0x267E, 0x267F),
+    (0x2692, 0x2697),
+    (0x2699, 0x2699),
+    (0x269B, 0x269C),
+    (0x26A0, 0x26A1),
+    (0x26A7, 0x26A7),
+    (0x26AA, 0x26AB),
+    (0x26B0, 0x26B1),
+    (0x26BD, 0x26BE),
+    (0x26C4, 0x26C5),
+    (0x26C8, 0x26C8),
+    (0x26CE, 0x26CF),
+    (0x26D1, 0x26D1),
+    (0x26D3, 0x26D4),
+    (0x26E9, 0x26EA),
+    (0x26F0, 0x26F5),
+    (0x26F7, 0x26FA),
+    (0x26FD, 0x26FD),
+    (0x2702, 0x2702),
+    (0x2705, 0x2705),
+    (0x2708, 0x270D),
+    (0x270F, 0x270F),
+    (0x2712, 0x2712),
+    (0x2714, 0x2714),
+    (0x2716, 0x2716),
+    (0x271D, 0x271D),
+    (0x2721, 0x2721),
+    (0x2728, 0x2728),
+    (0x2733, 0x2734),
+    (0x2744, 0x2744),
+    (0x2747, 0x2747),
+    (0x274C, 0x274C),
+    (0x274E, 0x274E),
+    (0x2753, 0x2755),
+    (0x2757, 0x2757),
+    (0x2763, 0x2764),
+    (0x2795, 0x2797),
+    (0x27A1, 0x27A1),
+    (0x27B0, 0x27B0),
+    (0x27BF, 0x27BF),
+    (0x2934, 0x2935),
+    (0x2B05, 0x2B07),
+    (0x2B1B, 0x2B1C),
+    (0x2B50, 0x2B50),
+    (0x2B55, 0x2B55),
+    (0x3030, 0x3030),
+    (0x303D, 0x303D),
+    (0x3297, 0x3297),
+    (0x3299, 0x3299),
+    (0x1F004, 0x1F004),
+    (0x1F02C, 0x1F02F),
+    (0x1F094, 0x1F09F),
+    (0x1F0AF, 0x1F0B0),
+    (0x1F0C0, 0x1F0C0),
+    (0x1F0CF, 0x1F0D0),
+    (0x1F0F6, 0x1F0FF),
+    (0x1F170, 0x1F171),
+    (0x1F17E, 0x1F17F),
+    (0x1F18E, 0x1F18E),
+    (0x1F191, 0x1F19A),
+    (0x1F1AE, 0x1F1E5),
+    (0x1F201, 0x1F20F),
+    (0x1F21A, 0x1F21A),
+    (0x1F22F, 0x1F22F),
+    (0x1F232, 0x1F23A),
+    (0x1F23C, 0x1F23F),
+    (0x1F249, 0x1F25F),
+    (0x1F266, 0x1F321),
+    (0x1F324, 0x1F393),
+    (0x1F396, 0x1F397),
+    (0x1F399, 0x1F39B),
+    (0x1F39E, 0x1F3F0),
+    (0x1F3F3, 0x1F3F5),
+    (0x1F3F7, 0x1F3FA),
+    (0x1F400, 0x1F4FD),
+    (0x1F4FF, 0x1F53D),
+    (0x1F549, 0x1F54E),
+    (0x1F550, 0x1F567),
+    (0x1F56F, 0x1F570),
+    (0x1F573, 0x1F57A),
+    (0x1F587, 0x1F587),
+    (0x1F58A, 0x1F58D),
+    (0x1F590, 0x1F590),
+    (0x1F595, 0x1F596),
+    (0x1F5A4, 0x1F5A5),
+    (0x1F5A8, 0x1F5A8),
+    (0x1F5B1, 0x1F5B2),
+    (0x1F5BC, 0x1F5BC),
+    (0x1F5C2, 0x1F5C4),
+    (0x1F5D1, 0x1F5D3),
+    (0x1F5DC, 0x1F5DE),
+    (0x1F5E1, 0x1F5E1),
+    (0x1F5E3, 0x1F5E3),
+    (0x1F5E8, 0x1F5E8),
+    (0x1F5EF, 0x1F5EF),
+    (0x1F5F3, 0x1F5F3),
+    (0x1F5FA, 0x1F64F),
+    (0x1F680, 0x1F6C5),
+    (0x1F6CB, 0x1F6D2),
+    (0x1F6D5, 0x1F6E5),
+    (0x1F6E9, 0x1F6E9),
+    (0x1F6EB, 0x1F6F0),
+    (0x1F6F3, 0x1F6FF),
+    (0x1F7DA, 0x1F7FF),
+    (0x1F80C, 0x1F80F),
+    (0x1F848, 0x1F84F),
+    (0x1F85A, 0x1F85F),
+    (0x1F888, 0x1F88F),
+    (0x1F8AE, 0x1F8AF),
+    (0x1F8BC, 0x1F8BF),
+    (0x1F8C2, 0x1F8CF),
+    (0x1F8D9, 0x1F8FF),
+    (0x1F90C, 0x1F93A),
+    (0x1F93C, 0x1F945),
+    (0x1F947, 0x1F9FF),
+    (0x1FA58, 0x1FA5F),
+    (0x1FA6E, 0x1FAFF),
+    (0x1FC00, 0x1FFFD),
+)
+_EXTENDED_PICTOGRAPHIC = frozenset(
+    codepoint for start, end in _EXTENDED_PICTOGRAPHIC_RANGES for codepoint in range(start, end + 1)
+)
+
+
 def _is_pictographic(char: str) -> bool:
-    """Best-effort Extended_Pictographic check without an extra dependency."""
-    codepoint = ord(char)
-    if (
-        0x1F000 <= codepoint <= 0x1FAFF
-        or 0x2600 <= codepoint <= 0x27BF
-        or 0x1F1E6 <= codepoint <= 0x1F1FF
-        or 0x2300 <= codepoint <= 0x23FF
-        or 0x2B00 <= codepoint <= 0x2BFF
-        or 0x2190 <= codepoint <= 0x21FF
-        or codepoint in {0x3030, 0x303D, 0x3297, 0x3299}
-    ):
-        return True
-    return unicodedata.category(char) == "So"
+    """Return whether ``char`` has the Unicode Extended_Pictographic property."""
+    return ord(char) in _EXTENDED_PICTOGRAPHIC
 
 
 def _is_emoji_extension(char: str) -> bool:
@@ -141,12 +293,16 @@ def _last_base_before_marks(chars: list[str]) -> str:
 
 def _keep_mark(char: str, next_char: str, output: list[str]) -> bool:
     """Keep only marks that are part of an emoji/keycap grapheme."""
-    if _has_pictograph_before(output):
-        return True
+    base = _last_base_before_marks(output)
+    codepoint = ord(char)
+    if char in {"\ufe0e", "\ufe0f"}:
+        if next_char == "\u20e3":
+            return base in _KEYCAP_BASES
+        return _has_pictograph_before(output)
     if char == "\u20e3":
-        return _last_base_before_marks(output) in _KEYCAP_BASES
-    if char in {"\ufe0e", "\ufe0f"} and next_char == "\u20e3":
-        return _last_base_before_marks(output) in _KEYCAP_BASES
+        return base in _KEYCAP_BASES
+    if 0xE0100 <= codepoint <= 0xE01EF:
+        return _has_pictograph_before(output)
     return False
 
 
@@ -157,12 +313,26 @@ def _next_visible_char(text: str, start: int) -> str:
         if (
             char in _FILLER_CHARS
             or char in _EXTRA_INVISIBLE
-            or category in {"Cf", "Cs"}
+            or category in {"Cf", "Cs", "Cn"}
             or (category == "Cc" and not char.isspace())
+            or (_is_removable_mark(char) and char != "\u20e3")
         ):
             continue
         return char
     return ""
+
+
+def _emoji_tag_sequence_end(text: str, index: int) -> int | None:
+    """Return the index of the cancel tag for a valid tag sequence, if any."""
+    probe = index + 1
+    while probe < len(text):
+        codepoint = ord(text[probe])
+        if codepoint == _EMOJI_TAG_RANGE[1]:
+            return probe if probe > index + 1 else None
+        if not (_EMOJI_TAG_RANGE[0] <= codepoint < _EMOJI_TAG_RANGE[1]):
+            return None
+        probe += 1
+    return None
 
 
 def _sanitize_characters_slow(text: str) -> str:
@@ -174,17 +344,19 @@ def _sanitize_characters_slow(text: str) -> str:
     * tag characters inside an emoji tag sequence (subdivision flags), which are
       part of the grapheme even though they are technically format characters.
 
-    Lone surrogates (``Cs``) are dropped so the result is always encodable as
-    UTF-8. Non-whitespace control characters (``Cc``, e.g. NUL, ESC, DEL, and
+    Lone surrogates (``Cs``) and unassigned code points (``Cn``) are dropped so
+    the result is always encodable as UTF-8 and unassigned characters cannot
+    smuggle invisible separators into words. Non-whitespace control characters
+    (``Cc``, e.g. NUL, ESC, DEL, and
     C1 controls) are also dropped; whitespace controls (tab, newline, ...) are
     kept so the following whitespace collapse turns them into a single space.
     Combining marks and variation selectors are dropped unless they belong to an
     emoji or keycap sequence, and non-``Cf`` filler characters are dropped too.
     """
     output: list[str] = []
-    in_emoji_tag_sequence = False
-
-    for index, char in enumerate(text):
+    index = 0
+    while index < len(text):
+        char = text[index]
         codepoint = ord(char)
         category = unicodedata.category(char)
 
@@ -192,32 +364,37 @@ def _sanitize_characters_slow(text: str) -> str:
             next_char = _next_visible_char(text, index + 1)
             if next_char and _has_pictograph_before(output) and _is_pictographic(next_char):
                 output.append(char)
+            index += 1
             continue
+
+        if codepoint == _BLACK_FLAG:
+            tag_end = _emoji_tag_sequence_end(text, index)
+            if tag_end is not None:
+                output.append(char)
+                output.extend(text[index + 1 : tag_end + 1])
+                index = tag_end + 1
+                continue
 
         if _EMOJI_TAG_RANGE[0] <= codepoint <= _EMOJI_TAG_RANGE[1]:
-            if in_emoji_tag_sequence:
-                output.append(char)
-                if codepoint == _EMOJI_TAG_RANGE[1]:
-                    in_emoji_tag_sequence = False
+            index += 1
             continue
 
-        if category == "Cs" or (category == "Cc" and not char.isspace()):
+        if category in {"Cs", "Cn"} or (category == "Cc" and not char.isspace()):
+            index += 1
             continue
 
         if category == "Cf" or char in _EXTRA_INVISIBLE or char in _FILLER_CHARS:
+            index += 1
             continue
 
         if _is_removable_mark(char):
-            next_char = text[index + 1] if index + 1 < len(text) else ""
+            next_char = _next_visible_char(text, index + 1)
             if not _keep_mark(char, next_char, output):
+                index += 1
                 continue
 
-        if codepoint == _BLACK_FLAG:
-            in_emoji_tag_sequence = True
-        elif codepoint not in {0xFE0E, 0xFE0F} and not 0xE0100 <= codepoint <= 0xE01EF:
-            in_emoji_tag_sequence = False
-
         output.append(char)
+        index += 1
 
     return "".join(output)
 
@@ -293,6 +470,7 @@ _TRIGGER_COLON = 1 << 2
 _TRIGGER_MD_LINK = 1 << 3
 _TRIGGER_URL = 1 << 4
 _TRIGGER_REDDIT = 1 << 5
+_TRIGGER_DISCORD_INVITE = 1 << 6
 
 _RULE_TRIGGERS: dict[str, int] = {
     "markdown_link": _TRIGGER_MD_LINK,
@@ -304,6 +482,7 @@ _RULE_TRIGGERS: dict[str, int] = {
     "discord_user": _TRIGGER_AT | _TRIGGER_LT,
     "discord_channel": _TRIGGER_LT,
     "discord_custom_emoji": _TRIGGER_LT,
+    "discord_invite": _TRIGGER_DISCORD_INVITE,
     "discord_protected_markup": _TRIGGER_LT,
     "reddit_user": _TRIGGER_REDDIT,
     "reddit_subreddit": _TRIGGER_REDDIT,
@@ -311,9 +490,18 @@ _RULE_TRIGGERS: dict[str, int] = {
     "shortcode": _TRIGGER_COLON,
 }
 
+# Look-alike bracket/slash characters accepted alongside the ASCII forms.
+# CJK and mathematical angle brackets for Discord markup, and fraction/division
+# slashes for Reddit references.
+_ANGLE_LEFT_CHARS = "<\u3008\u27e8"
+_ANGLE_RIGHT_CHARS = ">\u3009\u27e9"
+_REDDIT_SLASH_CHARS = "/\u2044\u2215\u29f8"
+# Middle/ideographic/katakana dots and math dots accepted in place of ".".
+_DOT_LOOKALIKE_CHARS = "\u00b7\u2022\u2027\u2219\u22c5\u3002\u30fb\uff65"
+
 # Shared prefixes for the factored platform rule groups.
 _AT_RULE_PREFIX = r"(?<![^\W_])(?<!@)@"
-_REDDIT_RULE_PREFIX = r"(?<![^\W_])(?<!/)/?"
+_REDDIT_RULE_PREFIX = rf"(?<![^\W_])(?<![{_REDDIT_SLASH_CHARS}])[{_REDDIT_SLASH_CHARS}]?"
 
 # Rules grouped by a shared pattern prefix: ``(group key, shared prefix)``.
 # See :func:`_compile_alternation`. Every member's trigger in ``_RULE_TRIGGERS``
@@ -393,13 +581,25 @@ def _email_candidate_starts(text: str, at_positions: list[int]) -> list[int]:
     return starts
 
 
-def _add_domain_candidate_starts(text: str, label_end: int, out: list[int]) -> None:
-    """Add the possible start positions of a domain label ending at ``label_end``."""
-    index = label_end - 1
-    while index >= 0 and (text[index].isalnum() or text[index] in "_-"):
-        index -= 1
-    for start in range(index + 1, label_end):
-        out.append(start)
+def _append_colon_scheme_starts(lower: str, positions: list[int]) -> None:
+    """Add every possible start of a colon or ``scheme://`` pattern.
+
+    ``re.finditer`` returns only the leftmost non-overlapping scheme-like run
+    (for example ``com`` in ``com-ws://``), which misses later valid starts
+    (``ws://``) after an earlier match consumes the prefix. Walking back from
+    each colon and recording every letter start is a safe superset.
+    """
+    start = 0
+    while True:
+        colon = lower.find(":", start)
+        if colon < 0:
+            return
+        probe = colon - 1
+        while probe >= 0 and (lower[probe].isalnum() or lower[probe] in "+.-"):
+            if lower[probe].isalpha():
+                positions.append(probe)
+            probe -= 1
+        start = colon + 1
 
 
 def _candidate_positions(text: str, flags: int) -> list[int] | None:
@@ -425,7 +625,8 @@ def _candidate_positions(text: str, flags: int) -> list[int] | None:
                 positions.append(index - 1)
             start = index + 1
     if flags & _TRIGGER_LT:
-        _append_find_all(text, "<", positions)
+        for bracket in _ANGLE_LEFT_CHARS:
+            _append_find_all(text, bracket, positions)
     if flags & _TRIGGER_AT:
         start = 0
         while True:
@@ -435,8 +636,20 @@ def _candidate_positions(text: str, flags: int) -> list[int] | None:
             positions.append(index)
             at_positions.append(index)
             start = index + 1
+        # Quoted email local parts can start at any quote, including a quote
+        # escaped by a backslash inside another quoted local part.
+        start = 0
+        while True:
+            index = text.find('"', start)
+            if index < 0:
+                break
+            positions.append(index)
+            start = index + 1
     if flags & _TRIGGER_COLON:
         _append_find_all(text, ":", positions)
+    if flags & _TRIGGER_DISCORD_INVITE:
+        for invite_match in re.finditer(r"discord\.gg", text, re.IGNORECASE):
+            positions.append(invite_match.start())
 
     if flags & (_TRIGGER_URL | _TRIGGER_REDDIT):
         lower = text.lower()
@@ -445,25 +658,24 @@ def _candidate_positions(text: str, flags: int) -> list[int] | None:
         if len(lower) != len(text):
             return None
         if flags & _TRIGGER_URL:
-            for prefix in ("https:", "http:", "hxxps:", "hxxp:", "ftp:", "mailto:", "www."):
-                _append_find_all(lower, prefix, positions)
-            _append_find_all(lower, "//", positions)
-            # Scheme-less domains can start at the beginning of any label
-            # before a plain or obfuscated dot. Add every character in the
-            # preceding label run as a safe superset.
-            for dot_match in re.finditer(r"\.|\[\.\]|\(\.\)|\[dot\]", lower):
-                _add_domain_candidate_starts(text, dot_match.start(), positions)
+            _append_find_all(lower, "www.", positions)
+            # Explicit scheme forms (including look-alike letters) can start at
+            # any word preceding a colon, not only the leftmost non-overlapping
+            # regex match.
+            _append_colon_scheme_starts(lower, positions)
         if flags & _TRIGGER_REDDIT:
-            for prefix in ("u/", "r/"):
-                start = 0
-                while True:
-                    index = lower.find(prefix, start)
-                    if index < 0:
-                        break
-                    positions.append(index)
-                    if index > 0 and text[index - 1] == "/":
-                        positions.append(index - 1)
-                    start = index + 1
+            for letter in "ur":
+                for slash in _REDDIT_SLASH_CHARS:
+                    prefix = letter + slash
+                    start = 0
+                    while True:
+                        index = lower.find(prefix, start)
+                        if index < 0:
+                            break
+                        positions.append(index)
+                        if index > 0 and text[index - 1] in _REDDIT_SLASH_CHARS:
+                            positions.append(index - 1)
+                        start = index + 1
 
     if at_positions:
         positions.extend(_email_candidate_starts(text, at_positions))
@@ -475,26 +687,20 @@ def _trigger_flags(text: str) -> int:
     flags = 0
     if "@" in text:
         flags |= _TRIGGER_AT
-    if "<" in text:
+    if any(char in text for char in _ANGLE_LEFT_CHARS):
         flags |= _TRIGGER_LT
     if ":" in text:
         flags |= _TRIGGER_COLON
     if "](" in text:
         flags |= _TRIGGER_MD_LINK
     lower = text.lower()
-    if (
-        "." in text
-        or "//" in text
-        or "www." in lower
-        or "http:" in lower
-        or "https:" in lower
-        or "hxxp:" in lower
-        or "hxxps:" in lower
-        or "ftp:" in lower
-        or "mailto:" in lower
-    ):
+    if "www." in lower or (":" in text and any(char.isalpha() for char in text)):
         flags |= _TRIGGER_URL
-    if "/" in text and ("u/" in lower or "r/" in lower):
+    if "discord.gg" in lower:
+        flags |= _TRIGGER_DISCORD_INVITE
+    if any(char in text for char in _REDDIT_SLASH_CHARS) and any(
+        f"{letter}{slash}" in lower for letter in "ur" for slash in _REDDIT_SLASH_CHARS
+    ):
         flags |= _TRIGGER_REDDIT
     return flags
 
@@ -559,6 +765,84 @@ def _grapheme_start(text: str, cut: int) -> int:
     return start
 
 
+_DELIMITER_CHARS = frozenset("*_~`|")
+_URL_SCHEME_BACKOFF_RE = re.compile(
+    r"(?i)(?:https?|hxxps?|ftp|mailto|javascript|data|vbscript):(?://)?"
+    r"|www\.|//"
+    r"|[^\W\d_](?:[^\W_]|[+.\-])*(?<!https)(?<!http)(?<!hxxps)(?<!hxxp)(?<!ftp)://"
+)
+
+
+def _is_shortcode_name_char(char: str) -> bool:
+    return char.isalnum() or char in "_.+-"
+
+
+def _shortcode_chain_start(text: str, colon: int) -> int:
+    """Walk back to the opening colon of a colon-shared shortcode chain."""
+    start = colon
+    while start > 0:
+        previous = text.rfind(":", 0, start)
+        if previous == -1:
+            return start
+        between = text[previous + 1 : start]
+        if between and all(_is_shortcode_name_char(char) for char in between):
+            start = previous
+        else:
+            return start
+    return start
+
+
+def _partial_email_at_cut(text: str, cut: int) -> int | None:
+    """Return the ``@`` index of an email split at ``cut``, if any."""
+    at = text.rfind("@", 0, cut)
+    if at <= 0:
+        return None
+    local_end = text[at - 1]
+    if local_end.isspace() or local_end in '@<>"':
+        return None
+    tail = text[at + 1 : cut]
+    if any(char.isspace() or char in "@<>" for char in tail):
+        return None
+    if not all(char.isalnum() or char in "._-[]:" for char in tail):
+        return None
+    if cut >= len(text):
+        return None
+    following = text[cut]
+    if following.isalnum() or following in "_-[]:":
+        return at
+    if following == "@":
+        return at
+    if following == "." and "." not in tail:
+        return at
+    return None
+
+
+def _backoff_url_scheme(text: str, cut: int) -> int:
+    """Back off ``cut`` so it does not split a URL scheme still in progress."""
+    if cut >= len(text):
+        return cut
+    window_start = max(0, cut - 512)
+    window_end = min(len(text), cut + 512)
+    window = text[window_start:window_end]
+    best = cut
+    for match in _URL_SCHEME_BACKOFF_RE.finditer(window):
+        start = window_start + match.start()
+        end = window_start + match.end()
+        if start >= cut:
+            break
+        if end <= cut:
+            continue
+        if any(char.isspace() for char in text[start:cut]):
+            continue
+        if start == window_start and window_start > 0:
+            probe = start - 1
+            while probe >= 0 and (text[probe].isalnum() or text[probe] in "+.-"):
+                probe -= 1
+            start = probe + 1
+        best = min(best, start)
+    return best
+
+
 def _safe_input_prefix(text: str, cap: int) -> str:
     """Cap ``text`` without leaving a half-cut token/markup/emoji at the end."""
     if len(text) <= cap:
@@ -574,32 +858,31 @@ def _safe_input_prefix(text: str, cap: int) -> str:
     if last_colon != -1:
         tail = text[last_colon + 1 : cut]
         if not any(char.isspace() or char == ":" for char in tail) and all(
-            char.isalnum() or char in "_+-" for char in tail
+            _is_shortcode_name_char(char) for char in tail
         ):
             probe = cut
-            while probe < len(text) and (text[probe].isalnum() or text[probe] in "_+-"):
+            while probe < len(text) and _is_shortcode_name_char(text[probe]):
                 probe += 1
             if probe < len(text) and text[probe] == ":":
-                cut = min(cut, last_colon)
-    at_match = re.search(r"@[A-Za-z0-9_]*$", text[:cut])
-    if at_match and cut < len(text) and (text[cut].isalnum() or text[cut] == "_"):
-        cut = min(cut, at_match.start())
+                cut = min(cut, _shortcode_chain_start(text, last_colon))
+    email_at = _partial_email_at_cut(text, cut)
+    if email_at is not None:
+        cut = min(cut, email_at)
     # Do not leave half of a Markdown delimiter run dangling at the cap.
     if cut < len(text) and not text[cut].isspace():
         start = cut
-        while start > 0 and text[start - 1] in "*_~`|":
+        while start > 0 and text[start - 1] in _DELIMITER_CHARS:
             start -= 1
-        if start < cut and (start == 0 or not text[start - 1].isalnum()):
+        if start < cut:
             cut = min(cut, start)
-    prefix = text[:cut]
-    # Do not leave half of a URL scheme at the cap.
-    if cut < len(text) and not text[cut].isspace() and text[cut] not in "<>":
-        for match in re.finditer(r"(?i)(?:https?|hxxps?|ftp):(?://)?|mailto:|www\.|(?<![:/\w])//", prefix):
-            if not any(char.isspace() for char in prefix[match.start() :]):
-                cut = min(cut, match.start())
+    cut = _backoff_url_scheme(text, cut)
     if _boundary_splits_grapheme(text, cut):
         cut = _grapheme_start(text, cut)
     return text[:cut]
+
+
+def _is_token_boundary(text: str, cut: int, tokens: tuple[str, ...]) -> bool:
+    return any(token and (text.startswith(token, cut) or text[:cut].endswith(token)) for token in tokens)
 
 
 def _truncate_output(text: str, cap: int, extra_tokens: tuple[str, ...] = ()) -> str:
@@ -607,28 +890,63 @@ def _truncate_output(text: str, cap: int, extra_tokens: tuple[str, ...] = ()) ->
     if len(text) <= cap:
         return text
     cut = cap
-    tokens = (LINK_TOKEN, USER_MENTION_TOKEN, MASS_PING_TOKEN, CHANNEL_TOKEN, EMOJI_TOKEN, SLUR_TOKEN, *extra_tokens)
-    while True:
+    tokens = tuple(
+        dict.fromkeys(
+            token
+            for token in (
+                LINK_TOKEN,
+                USER_MENTION_TOKEN,
+                MASS_PING_TOKEN,
+                CHANNEL_TOKEN,
+                EMOJI_TOKEN,
+                SLUR_TOKEN,
+                *extra_tokens,
+            )
+            if token
+        )
+    )
+    # The look-back window must cover the longest token (custom ruleset tokens
+    # can exceed the built-in lengths) or a token crossing the cut could start
+    # before the window and be split.
+    window = max((len(token) for token in tokens), default=16)
+    while cut > 0:
         moved = False
-        window_start = max(0, cut - 16)
+        window_start = max(0, cut - window)
         for token in tokens:
             index = text.find(token, window_start)
             while index != -1 and index < cut:
                 if index + len(token) > cut:
-                    cut = index
-                    moved = True
+                    if index != cut:
+                        cut = index
+                        moved = True
                     break
                 index = text.find(token, index + 1)
             if moved:
                 break
+        if moved:
+            continue
+        if _boundary_splits_grapheme(text, cut):
+            new_cut = _grapheme_start(text, cut)
+            if new_cut < cut:
+                cut = new_cut
+                moved = True
+        if moved:
+            continue
+        if (
+            0 < cut < len(text)
+            and not text[cut].isspace()
+            and text[cut - 1] in _DELIMITER_CHARS
+            and not _is_token_boundary(text, cut, tokens)
+        ):
+            delimiter = text[cut - 1]
+            start = cut
+            while start > 0 and text[start - 1] == delimiter:
+                start -= 1
+            if start < cut:
+                cut = start
+                moved = True
         if not moved:
             break
-    if _boundary_splits_grapheme(text, cut):
-        cut = _grapheme_start(text, cut)
-    if 0 < cut < len(text) and text[cut - 1] in "*_~`|" and text[cut] == text[cut - 1]:
-        delimiter = text[cut - 1]
-        while cut > 0 and text[cut - 1] == delimiter:
-            cut -= 1
     return text[:cut].rstrip()
 
 
@@ -819,23 +1137,50 @@ class TextCleaner:
         return tuple(active)
 
     @staticmethod
-    def _ruleset_tokens(rulesets: tuple[RuleSet, ...]) -> tuple[str, ...]:
-        return tuple(token for ruleset in rulesets for token in ruleset.names)
+    def _normalize_token(token: str) -> str:
+        """Normalize a custom ruleset token to the cleaner's output form."""
+        if token.isascii():
+            return token
+        text = unicodedata.normalize("NFKD", token)
+        text = _sanitize_characters_slow(text)
+        text = unicodedata.normalize("NFKC", text)
+        return _collapse_whitespace(text)
 
-    @staticmethod
-    def _apply_token_rulesets(text: str, rulesets: tuple[RuleSet, ...]) -> str:
+    @classmethod
+    def _ruleset_tokens(cls, rulesets: tuple[RuleSet, ...]) -> tuple[str, ...]:
+        tokens: list[str] = []
+        for ruleset in rulesets:
+            for token in ruleset.names:
+                normalized = cls._normalize_token(token)
+                if token not in tokens:
+                    tokens.append(token)
+                if normalized not in tokens:
+                    tokens.append(normalized)
+        return tuple(tokens)
+
+    @classmethod
+    def _apply_token_rulesets(cls, text: str, rulesets: tuple[RuleSet, ...]) -> str:
         """Apply token-keyed rulesets in one left-to-right, non-rescanning pass."""
         entries = tuple(
-            (token, pattern) for ruleset in rulesets for token, patterns in ruleset.rules for pattern in patterns
+            (
+                cls._normalize_token(token),
+                pattern,
+            )
+            for ruleset in rulesets
+            for token, patterns in ruleset.rules
+            for pattern in patterns
         )
         if not entries:
             return text
         protected: list[tuple[int, int]] = []
         for token in {token for ruleset in rulesets for token in ruleset.names}:
-            start = text.find(token)
-            while start != -1:
-                protected.append((start, start + len(token)))
-                start = text.find(token, start + len(token))
+            for variant in {token, cls._normalize_token(token)}:
+                if not variant:
+                    continue
+                start = text.find(variant)
+                while start != -1:
+                    protected.append((start, start + len(variant)))
+                    start = text.find(variant, start + len(variant))
         protected.sort()
 
         def overlaps_protected(start: int, end: int) -> bool:
@@ -898,15 +1243,30 @@ class TextCleaner:
             if len(text) > cap:
                 text = _truncate_output(text, cap, extra_tokens)
         text = self._normalize_text(text, cap)
-        # No post-mask collapse: replacements are whitespace-free tokens (or
-        # verbatim matches containing no whitespace), so the collapsed form
-        # above is preserved exactly.
-        result = self._mask(text)
-        if active_rulesets:
-            result = self._apply_token_rulesets(result, active_rulesets)
+        # Masking can change word boundaries (for example a shortcode or bare
+        # domain immediately beside a URL/email). Re-run masking/token rulesets
+        # to a fixed point so the first pass cannot leave an adjacent target
+        # exposed and repeated cleaning is a no-op.
+        result = self._mask_to_fixed_point(text, active_rulesets, extra_tokens)
         if not result.isascii():
             result = unicodedata.normalize("NFKC", result)
         return _truncate_output(result, cap, extra_tokens)
+
+    def _mask_to_fixed_point(
+        self,
+        text: str,
+        active_rulesets: tuple[RuleSet, ...],
+        extra_tokens: tuple[str, ...] = (),
+    ) -> str:
+        current = text
+        for _ in range(8):
+            masked = self._mask(current)
+            if active_rulesets:
+                masked = self._apply_token_rulesets(masked, active_rulesets)
+            if masked == current:
+                return current
+            current = masked
+        return current
 
     def violates(self, text: str) -> bool:
         """Return whether ``text`` matches any rule in :attr:`ruleset`.

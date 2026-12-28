@@ -29,22 +29,26 @@ differs:
    equivalents).
 3. **Character sanitization** — invisible format characters are stripped,
    except emoji ZWJ sequences and tag sequences (so 👨‍👩‍👧‍👦 survives intact).
-   Lone surrogates and non-whitespace control characters (NUL, ESC, DEL, C1)
-   are also removed, while whitespace controls (tabs, newlines) are kept for
+   Lone surrogates, unassigned code points, and non-whitespace control
+   characters (NUL, ESC, DEL, C1) are also removed, while whitespace controls (tabs, newlines) are kept for
    the next stage.
 4. **Whitespace collapse** — every whitespace run becomes a single space.
-5. **One masking pass** over a single combined alternation. No final
-   collapse is needed: every replacement is a whitespace-free token, so the
-   collapsed whitespace from step 4 survives masking unchanged. When
-   `mask_slurs=True`, raw slur/bypass matches that rely on invisible characters
-   are masked before sanitization, and the normalized result is checked again.
+5. **Masking** over one combined alternation, repeated to a fixed point (a
+   bounded number of passes). Re-masking resolves boundary changes in the same
+   `clean()` call — for example a shortcode or email immediately beside an
+   explicit URL is masked after the neighbor becomes a token, not only on a later
+   call. When `mask_slurs=True`, raw slur/bypass matches that rely on invisible
+   characters are masked before sanitization, and the normalized result is
+   checked again.
 6. **Output cap** — if replacements expanded the text past 4,000 code points,
    the output is truncated at a safe token/grapheme boundary.
 
-The single-pass design is what makes cleaners **idempotent**: emitted tokens
-are never re-scanned by later rules, so cleaning an already-clean output is a
+The fixed-point masking design is what makes cleaners **idempotent**: emitted
+tokens are never re-scanned by later rules, and any boundary-dependent matches
+are resolved before `clean()` returns, so cleaning an already-clean output is a
 no-op. Combining marks and fillers cannot compose with an emitted token —
-they are stripped before masking.
+they are stripped before masking, and custom `RuleSet` tokens are emitted in
+the same normalized form.
 
 ## Output tokens
 
@@ -92,11 +96,24 @@ DiscordCleaner().clean("<@123> <#456> @everyone <:blob:789>")
 
 | Input | Output | Rule |
 |-------|--------|------|
-| `<@123>`, `<@!123>`, `<@&456>` (role) | `@ping` | User/role mentions |
+| `<@123>`, `<@!123>`, `<@&456>` (role) | `@ping` | User/role mentions (also accepts CJK/math angle brackets `〈@123〉`, `⟨@123⟩`) |
 | `<#456>` | `#chat` | Channel references |
-| `@everyone`, `@here` | `@mass` | Mass pings |
+| `@everyone`, `@here` | `@mass` | Mass pings — **exact text match only** |
 | `<:name:789>`, `<a:name:789>` | `:emoji:` | Custom server emoji |
-| `<t:1740000000:R>`, `</command:name>`, `<id:foo>` | unchanged | Known protected markup — consumed so inner rules leave it alone |
+| `<t:1740000000:R>`, `</command:name>`, `<id:foo>` | unchanged | Known protected markup — consumed so inner rules leave it alone (a slash construct containing `://` or `@` is *not* protected, so `</x:https://evil.com>` still masks the URL) |
+| `<@123 >`, `<@123abc>`, `<:smile:123` | `@ping` / `:emoji:` | Malformed/truncated angle constructs are consumed whole instead of leaking fragments |
+
+Discord additionally masks bare `discord.gg` invite links even without a
+scheme or `www.` prefix. Other scheme-less hosts are left untouched everywhere,
+including Discord. Ordinary sentence prose is never treated as a link.
+
+Mass pings are matched as the exact literal text `@everyone` or `@here`
+(case-insensitive after Unicode normalization). Look-alike spellings such as
+`@еveryone` (Cyrillic е), `@ᴇᴠᴇʀʏᴏɴᴇ`, or separator-split forms such as
+`@every-one` are deliberately **not** treated as mass pings: Discord itself
+only triggers the ping for the exact token, so a look-alike does not ping
+anyone. On cleaners that also enable Twitter handles (for example
+`AutoCleaner`), a bare `@еveryone` is still masked as a mention (`@ping`).
 
 Unknown `<word:...>` constructs are not protected wholesale, so URLs or mass
 pings inside them are still masked. Role mentions (`<@&123>`) currently
@@ -115,8 +132,8 @@ RedditCleaner().clean("see /u/alice and r/python")
 
 | Input | Output | Rule |
 |-------|--------|------|
-| `u/alice`, `/u/alice` | `@ping` | User references |
-| `r/python`, `/r/python` | `#chat` | Subreddit references |
+| `u/alice`, `/u/alice` | `@ping` | User references (slash also matches `∕`/`⁄`) |
+| `r/python`, `/r/python` | `#chat` | Subreddit references (slash also matches `∕`/`⁄`) |
 
 `@name` is not a native Reddit mention, so it is untouched; ordinary Markdown
 syntax is preserved.
@@ -132,7 +149,7 @@ TwitterCleaner().clean("hi @alice https://x.com/@bob")
 
 | Input | Output | Rule |
 |-------|--------|------|
-| `@alice` (handles up to 15 chars) | `@ping` | Handles |
+| `@alice` (any length; `@a@b` chains count as one) | `@ping` | Handles |
 | `#hashtag`, `$ticker` | unchanged | Deliberately preserved |
 
 Note how `https://x.com/@bob` becomes `[LINK]` and never a handle — links and
@@ -170,7 +187,18 @@ TextCleaner(mask_slurs=True).clean("hello n1gga")  # 'hello [slur]'
 
 It covers seven fixed families: n-word, r-slur, f-slur, schizo, tranny, midget,
 and chink. The patterns catch common leetspeak, repeated letters, letter
-spacing, punctuation separators, and invisible/variation-selector bypasses:
+spacing in every family (`f a g g o t`, `r e t a r d`), any non-word separator
+including punctuation, censor symbols, emoji, private-use characters and
+invisible/variation selectors (`n&igger`, `n*gger`, `n--igger`, `n👍igger`),
+look-alike glyph substitutions from other scripts (`nіgger` with a Cyrillic і,
+`βitch` with Greek beta, `fΛggot`, `ɴɪɢɢᴇʀ` in small caps, regional-indicator
+and negative-circled letters, and single-character Unicode confusables for
+common scripts), digraph substitutions (`rnidget`/`miclget` for `midget`,
+`clhink` for `chink`), upside-down reversed spellings (`ɹǝ66ıu`), camelCase or
+digit-fused forms (`helloNiggerWorld`, `nigger123`), and Markdown underscore
+wrapping (`_nigger_`). Common near-misses such as `Niger`, `neighbor`,
+`nigh`, `nib`, `neg`, `FAQ`, `Feb`, and `fab` are explicitly left alone
+rather than being flagged as slurs:
 
 | Input | Output |
 |-------|--------|
@@ -258,8 +286,10 @@ custom.clean("BUY NOW today")  # "[PROMO] today"
   `mask_ruleset=True` applies the object's `ruleset` during `clean()` after the
   built-in link/email/platform rules. Both are off by default and independent,
   so a custom `ruleset` does not change `clean()` unless `mask_ruleset=True`.
-  Token output is protected from re-matching, so cleaning stays idempotent even
-  if a pattern matches its own token.
+  Token output is normalized with the cleaner's output rules (NFKC and
+  combining-mark stripping) and protected from re-matching, so cleaning stays
+  idempotent even if a pattern matches its own token or a token contains
+  non-ASCII characters.
 - `SLUR_RULESET` can be imported directly when customizing or composing rules:
   `from mezzoguard import SLUR_RULESET`.
 - Always check the raw row, not cleaned output: `violates(cleaner.clean(raw))`
@@ -268,7 +298,10 @@ custom.clean("BUY NOW today")  # "[PROMO] today"
 
 ## Links and emails
 
-Link masking is shared by every cleaner:
+Link masking is shared by every cleaner. Only explicit link forms are masked
+(schemes, `www.`, and email addresses); bare scheme-less domains are generally
+preserved because browsers and sites differ widely on whether they auto-link
+them:
 
 | Input | Output |
 |-------|--------|
@@ -278,21 +311,38 @@ Link masking is shared by every cleaner:
 | `go to https://example.com.` | `go to [LINK].` — trailing punctuation is preserved |
 | `mail foo@example.com now` | `mail [LINK] now` |
 | `www.example.com/path` | `[LINK]` |
-| `discord.gg/abc123` | `[LINK]` — scheme-less domains/invites are masked |
-| `hxxps://example[.]com` | `[LINK]` — obfuscated schemes/dots are masked |
+| `example.com/path` | `example.com/path` — no scheme/`www.` |
+| `discord.gg/abc123` | `discord.gg/abc123` in base/Reddit/Twitter; `[LINK]` in Discord/Auto |
+| `https://discord.gg/abc123` | `[LINK]` — explicit scheme is masked everywhere |
 | `**https://example.com**` | `**[LINK]**` — Markdown delimiters are preserved |
 | `mailto:foo@example.com` | `[LINK]` |
 
-Scheme-less domains and common invites (`discord.gg`, `discord.com/invite`,
-`youtu.be`, `bit.ly`, `t.co`, IPv4 literals, …) are masked, as are `http:`,
-`https:`, `ftp:`, `hxxp(s):`, `mailto:`, and `//` forms. Email addresses —
-including quoted local parts, Unicode domains, IP literals, `localhost`,
-`mailto:` links, and multi-`@` malformed forms — collapse to the same `[LINK]`
-token as URLs. Mentions inside Markdown link text are still masked — the link
+The base cleaner masks any `scheme://` form (`http://`, `https://`, `ws://`,
+`ssh://`, `file://`, …), `www.` hosts, the colon forms `http:`, `https:`,
+`ftp:`, `mailto:`, plus `javascript:`/`data:`/`vbscript:` and obfuscated
+`hxxp(s):` forms (other colon schemes such as `tel:` are preserved). Look-alike
+letters in colon schemes are accepted too (`һttp:example.com`). Bare
+scheme-less hosts (`example.com`, `bit.ly/…`, `youtu.be/…`, IPv4/IPv6 literals,
+`localhost`), protocol-relative `//example.com`, spaced/double-dot domains,
+and obfuscated dots (`example[.]com`, `example .com`, `example..com`) are not
+masked by the shared rules. `DiscordCleaner` (and therefore `AutoCleaner`) adds
+a single bare-domain exception for `discord.gg` invites, including paths such
+as `discord.gg/abc123`; `discord.com/invite/...`, `dsc.gg`, and similar hosts
+stay untouched unless they include an explicit link form.
+
+Email addresses — including quoted local parts, apostrophe local parts
+(`o'brien@example.com`), Unicode domains, spaced-dot forms
+(`foo@example .com`), IPv4/IPv6 literals (`foo@[IPv6:2001:db8::1]`),
+`localhost`, `mailto:` links, and multi-`@` malformed forms — collapse to the
+same `[LINK]` token as URLs. Unknown shortcodes are masked, but
+colon-separated identifiers attached to a word (`key:value:extra`, `urn:isbn:…`)
+and C++ scope resolution (`std::vector::size`, `::std::vector`) are not treated
+as shortcodes. Mentions inside Markdown link text are still masked — the link
 *destination* is replaced while the text is cleaned with the non-Markdown
 rules. Markdown `_`/`__` delimiters do not block masking, and trailing
-punctuation, Markdown delimiters (`*`, `_`, `~`, `` ` ``, `|`), and CJK/em dash
-punctuation are preserved rather than swallowed into the link.
+punctuation, Markdown delimiters (`*`, `_`, `~`, `` ` ``, `|`), unbalanced
+closing brackets before following text, and CJK/em dash punctuation are
+preserved rather than swallowed into the link.
 
 ## Convenience functions
 
@@ -353,7 +403,8 @@ redacted = guard.redact(cleaner.clean(raw_message))
   result is NFKC-normalized. This includes non-Latin scripts (combining marks
   are stripped globally, so accented text is de-accented).
 - Non-string input raises `TypeError`.
-- Cleaning is idempotent — tokens are opaque to the rules.
+- Cleaning is idempotent — masking runs to a fixed point so boundary changes
+  are resolved in one call, and tokens are opaque to the rules.
 - Cleaning takes no per-rule configuration: emails always become `[LINK]`,
   shortcodes always use the bundled table, and Discord bare `@name` text is
   always left alone. Detection accepts an optional `ruleset` on the cleaner.
@@ -362,10 +413,20 @@ redacted = guard.redact(cleaner.clean(raw_message))
   role mentions collapse to `@ping`; custom emoji names and URL/email identities
   are intentionally collapsed to `:emoji:`/`[LINK]`; mentions inside code
   blocks or escaped text are still masked; and `clean()` returns only the
-  string, with no source-span/offset map. There is no generic homoglyph
-  folding beyond NFKC/combining-mark stripping; when enabled, the fixed and
-  tiered slur rules cover their documented leetspeak and invisible-character
-  bypasses.
+  string, with no source-span/offset map. Look-alike glyphs are accepted only
+  where they matter: the slur patterns, handles, shortcodes, protected
+  markup, and URLs match Cyrillic/Greek/small-cap/Unicode-confusable glyphs
+  (`nіgger`, `@аlice`, `:blobcаt:`, `һttp:example.com`), while Discord mass
+  pings are intentionally exact-text only (`@everyone`/`@here`), so
+  `@еveryone` is not a mass ping. General text is never transliterated beyond
+  NFKC/combining-mark stripping, so legitimate Cyrillic/Greek prose passes
+  through unchanged. Remaining limitations: custom `RuleSet` patterns are used
+  verbatim without confusable-glyph expansion (the built-in `violates()` check
+  still normalizes NFKC forms, but raw `.matches()` on a preset only sees the
+  raw characters). Scheme-less bare domains are intentionally not masked by
+  the shared rules because most sites/renderers do not reliably auto-link them;
+  only explicit link forms are masked, with a single Discord-specific exception
+  for bare `discord.gg` invites.
 
 ## See also
 
