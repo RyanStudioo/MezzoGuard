@@ -69,13 +69,17 @@ _DISCORD_CUSTOM_EMOJI = rf"{_LT}(?!(?i:a?:emoji:))[aA]?:[\w~+\-]+:[A-Za-z0-9_-]*
 # tempered so it cannot shield a ``://`` URL or an ``@`` mention/email that
 # someone embeds after the slash (``</x:https://evil.com>``, ``</x:@here>``).
 _DISCORD_PROTECTED_MARKUP = (
-    rf"{_LT}(?:[tT]:\d+(?::[tTdDfFR])?|/(?:(?!://|@){_ANGLE_BODY})+|[iI][dD]:[A-Za-z0-9_=-]+){_GT}"
+    rf"{_LT}(?:[tT]:\d+(?::[tTdDfFR])?|/(?:(?!://|@|(?i:discord\.gg)){_ANGLE_BODY})+|[iI][dD]:[A-Za-z0-9_=-]+){_GT}"
 )
 
 # Discord auto-links bare ``discord.gg`` invites even without a scheme or
 # ``www.`` prefix. This is the only bare-domain exception in the Discord
 # cleaner; generic scheme-less domains stay untouched everywhere else.
-_DISCORD_INVITE = rf"(?<![^\W_])(?<![:/@])discord\.gg(?:/{_URL_BODY}|/)?(?![^\W_])"
+_DISCORD_INVITE = (
+    rf"(?<![^\W_])(?<!-)(?<![@{_REDDIT_SLASH_CHARS}])(?<![^\W_]\.)"
+    rf"discord\.gg(?!(?:[^\W_]|-)|\.(?=[\w-]))"
+    rf"(?::\d+)?(?:[/?#](?:{_URL_BODY})?)?(?![^\W_])"
+)
 
 
 def _replace_protected_markup(match: re.Match[str]) -> str:

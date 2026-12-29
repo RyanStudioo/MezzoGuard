@@ -198,17 +198,20 @@ cheap.
   Supported forms include quoted/apostrophe local parts, Unicode domains,
   spaced-dot domains, bracket IPv4/IPv6 literals, `localhost`, and malformed
   multi-`@` chains.
-- Explicit links (`scheme://` such as `http(s)://`, `ws://`, `ssh://`,
-  `file://`; `www.` hosts; colon schemes `http:`, `https:`, `ftp:`,
-  `mailto:`, `javascript:`, `data:`, `vbscript:`, and obfuscated `hxxp(s):`)
-  are masked. Trailing punctuation, Markdown delimiters, unbalanced closing
-  brackets followed by text, and CJK/em dash punctuation are preserved.
+- Explicit links (`scheme://` with a payload such as `http(s)://`, `ws://`,
+  `ssh://`, `file://`; `www.` hosts with a letter-starting hostname; colon
+  schemes `http:`, `https:`, `ftp:`, `mailto:`, `javascript:`, `data:`,
+  `vbscript:`, and obfuscated `hxxp(s):`) are masked. Scheme-only/incomplete
+  forms (`http:`, `http://`, `mailto:`, `ws://`, `www.`) are preserved.
+  Trailing punctuation, Markdown delimiters, unbalanced closing brackets
+  followed by text, and CJK/em dash punctuation are preserved.
 - Bare scheme-less domains (`example.com`, `bit.ly/...`, IPv4/localhost),
   protocol-relative `//example.com`, spaced/double-dot domains, and
   `[.]`-obfuscated domains are preserved by the shared rules. `DiscordCleaner`
   (and `AutoCleaner`) masks bare `discord.gg` invites as the only bare-domain
-  exception; `discord.com/invite`, `dsc.gg`, etc. remain untouched without an
-  explicit scheme.
+  exception, including optional port/query/fragment suffixes and balanced path
+  parentheses; larger hosts (`discord.gg.evil.com`), `discord.com/invite`,
+  `dsc.gg`, and `@discord.gg` remain untouched without an explicit scheme.
 - Markdown `_`/`__` delimiters do not block link, email, mass-ping, Reddit, or
   Twitter masking, and a URL immediately after a word character is masked.
 - Real Unicode emoji (Extended_Pictographic ZWJ sequences, modifiers, keycaps,

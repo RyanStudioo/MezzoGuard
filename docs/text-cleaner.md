@@ -22,7 +22,8 @@ Every cleaner runs the same fixed pipeline; only the platform rule block
 differs:
 
 1. **Cap** the input at 4,000 code points, backing the cut off if it would
-   split a mention, emoji grapheme, shortcode, or angle construct.
+   split a mention/handle, Reddit reference, emoji grapheme, shortcode, or angle
+   construct.
 2. **Unicode normalization** — text is decomposed, non-emoji combining marks,
    variation selectors, and filler characters are stripped, and the result is
    NFKC-normalized (fullwidth and compatibility forms fold to their plain
@@ -317,22 +318,25 @@ them:
 | `**https://example.com**` | `**[LINK]**` — Markdown delimiters are preserved |
 | `mailto:foo@example.com` | `[LINK]` |
 
-The base cleaner masks any `scheme://` form (`http://`, `https://`, `ws://`,
-`ssh://`, `file://`, …), `www.` hosts with a hostname after the dot, the colon
+The base cleaner masks any `scheme://` form with a payload (`http://`,
+`https://`, `ws://`, `ssh://`, `file://`, …), `www.` hosts with a
+letter-starting hostname after the dot, the colon
 forms `http:`, `https:`, `ftp:`, `mailto:`, plus
 `javascript:`/`data:`/`vbscript:` and obfuscated `hxxp(s):` forms when they
-have a payload (other colon schemes such as `tel:` are preserved). Bare
-scheme-only strings such as `http:`, `mailto:`, and `www.` are left unchanged
-rather than leaving a dangling punctuation artifact. Look-alike
+have a payload (other colon schemes such as `tel:` are preserved). Scheme-only
+or incomplete strings such as `http:`, `http://`, `mailto:`, `ws://`, and
+`www.` are left unchanged rather than leaving a dangling punctuation artifact;
+`www.1`/`www.123` are not treated as `www.` hosts. Look-alike
 letters in colon schemes are accepted too (`һttp:example.com`). Bare
 scheme-less hosts (`example.com`, `bit.ly/…`, `youtu.be/…`, IPv4/IPv6 literals,
 `localhost`), protocol-relative `//example.com`, spaced/double-dot domains,
 and obfuscated dots (`example[.]com`, `example .com`, `example..com`) are not
 masked by the shared rules. `DiscordCleaner` (and therefore `AutoCleaner`) adds
 a single bare-domain exception for `discord.gg` invites, including paths such
-as `discord.gg/abc123` and balanced path parentheses; `discord.com/invite/...`,
-`dsc.gg`, and similar hosts stay untouched unless they include an explicit link
-form, and an `@discord.gg` handle is not partially masked.
+as `discord.gg/abc123`, balanced path parentheses, and optional port/query/
+fragment suffixes; larger hosts such as `discord.gg.evil.com` and handles like
+`@discord.gg` are not partially masked. `discord.com/invite/...`, `dsc.gg`, and
+similar hosts stay untouched unless they include an explicit link form.
 
 Email addresses — including quoted local parts, apostrophe local parts
 (`o'brien@example.com`), Unicode domains, spaced-dot forms

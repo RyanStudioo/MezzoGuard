@@ -5,8 +5,23 @@ from __future__ import annotations
 import re
 
 from ..shortcodes import KNOWN_SHORTCODES
-from .slurs import _with_confusables
+from .slurs import _CONFUSABLES, _UNICODE_CONFUSABLES, _with_confusables
 from .tokens import EMOJI_TOKEN, LINK_TOKEN
+
+_SCHEME_EXTRA_CHARS = frozenset("".join(_CONFUSABLES.values()) + "".join(_UNICODE_CONFUSABLES.values()))
+_SCHEME_START_RE = re.compile(r"[^\W\d_]")
+_SCHEME_BODY_RE = re.compile(r"[^\W_]")
+
+
+def is_scheme_start_char(char: str) -> bool:
+    """Whether ``char`` can start a URL scheme (including confusable glyphs)."""
+    return bool(_SCHEME_START_RE.fullmatch(char)) or char in _SCHEME_EXTRA_CHARS
+
+
+def is_scheme_body_char(char: str) -> bool:
+    """Whether ``char`` can appear inside a URL scheme body."""
+    return bool(_SCHEME_BODY_RE.fullmatch(char)) or char in "+.-" or char in _SCHEME_EXTRA_CHARS
+
 
 # Shared email/domain pieces. ``_DOMAIN_DOT`` covers bracket/parenthesis
 # obfuscations, look-alike dots, and numeric HTML entities; ``_TLD`` requires
@@ -22,14 +37,36 @@ _EMAIL_DOMAIN_LABEL = r"\w(?:[\w-]*\w)?"
 # (``foo@exam..ple.com``, ``foo@example .com``).
 _EMAIL_DOMAIN_DOT = rf"(?:[ \t]*(?:{_DOMAIN_DOT})[ \t]*|\.\.+)"
 _EMAIL_DOMAIN = (
-    rf"(?:\[(?:IPv6:)?[0-9A-Fa-f:.]+\]|{_IPV4}|(?i:localhost)"
+    rf"(?:(?:\[(?:IPv6:)?[0-9A-Fa-f:.]+(?:%[0-9A-Za-z_.~-]+)?\]|{_IPV4}|(?i:localhost))"
+    rf"(?:\.{_EMAIL_DOMAIN_LABEL})*"
     rf"|(?:{_EMAIL_DOMAIN_LABEL}{_EMAIL_DOMAIN_DOT})+{_TLD})"
 )
 _EMAIL_CORE = (
     rf"{_EMAIL_LOCAL_PART}@{_EMAIL_DOMAIN}"
     rf"(?:@{_EMAIL_DOMAIN})*"
 )
-EMAIL_PATTERN = rf"(?<![^\W_])(?<!@)(?<!#){_EMAIL_CORE}(?![^\W_])"
+EMAIL_PATTERN = rf"(?<![^\W_])(?<![^\W_]\.)(?<!@)(?<!#){_EMAIL_CORE}(?![^\W_])"
+_EMAIL_SCHEME_SUFFIXES = tuple(
+    sorted(
+        {
+            "https",
+            "http",
+            "hxxps",
+            "hxxp",
+            "ftp",
+            "mailto",
+            "javascript",
+            "data",
+            "vbscript",
+            "ws",
+            "wss",
+            "ssh",
+            "file",
+        },
+        key=len,
+        reverse=True,
+    )
+)
 
 # Any ``scheme://`` form is a link; colon-only schemes stay whitelisted
 # (obfuscated http/hxxp/ftp plus the executable ``javascript:``/``data:``/
@@ -44,29 +81,44 @@ EMAIL_PATTERN = rf"(?<![^\W_])(?<!@)(?<!#){_EMAIL_CORE}(?![^\W_])"
 # Colon-only schemes also accept look-alike letters (for example Cyrillic
 # "һttp:" or Greek "httρ:") so a homoglyph scheme cannot leave its prefix
 # visible around a masked host.
-_COLON_SCHEMES = _with_confusables(r"https?|hxxps?|ftp|javascript|data|vbscript|mailto")
-_SCHEME = (
-    r"(?i:[^\W\d_](?:[^\W_]|[+.\-])*(?<!https)(?<!http)(?<!hxxps)(?<!hxxp)(?<!ftp)://"
-    rf"|(?:{_COLON_SCHEMES}):[ \t]*|www\.(?=[^\W_]))"
-)
+_SAFE_COLON_SCHEMES = _with_confusables(r"https?|hxxps?|ftp")
+_BROAD_COLON_SCHEMES = _with_confusables(r"javascript|data|vbscript|mailto")
+_COLON_SCHEMES = rf"(?:{_SAFE_COLON_SCHEMES}|{_BROAD_COLON_SCHEMES})"
+_COLON_SCHEME_PREFIX_RE = re.compile(rf"^(?:{_COLON_SCHEMES}):", re.IGNORECASE)
+_GENERIC_SCHEME = r"(?i:[^\W\d_](?:[^\W_]|[+.\-])*(?<!https)(?<!http)(?<!hxxps)(?<!hxxp)(?<!ftp)://)"
+_SAFE_COLON_SCHEME = rf"(?:{_SAFE_COLON_SCHEMES}):[ \t]*"
+_BROAD_COLON_SCHEME = rf"(?:{_BROAD_COLON_SCHEMES}):[ \t]*"
+_WWW_SCHEME = r"www\.(?=[^\W\d_])"
+# Colon schemes must have real payload content; slash-only and
+# bracket-only payloads (``http://`` / ``mailto://`` / ``<mailto:>``) are
+# incomplete schemes, not links.
+_BROAD_COLON_PAYLOAD = r"(?=[^\s]*[^/\s<>])[^\s]++"
+_BROAD_COLON_PAYLOAD_AUTOLINK = r"(?=[^\s>]*[^/>\s])[^\s>]++"
 # URL bodies stop at unbalanced closing brackets rather than swallowing the
 # rest of the message. Balanced parentheses/brackets/braces commonly appear in
 # paths (``Foo_(bar)``, ``[::1]``) and are kept as part of the link. An
 # unmatched opening parenthesis is also consumed so an incomplete path like
 # ``/a(b`` does not leak its tail; an unmatched closing bracket typically
-# terminates the link (``(http://x.com)next``).
-_PAREN_PAIR_1 = r"\([^\s<>()]*\)"
-_PAREN_PAIR_2 = rf"\([^\s<>()]*(?:{_PAREN_PAIR_1}[^\s<>()]*)*\)"
-_PAREN_PAIR_3 = rf"\([^\s<>()]*(?:{_PAREN_PAIR_2}[^\s<>()]*)*\)"
-_URL_BODY = (
-    rf"(?:(?:[^\s<>()\[\]{{}}]++|{_PAREN_PAIR_3}|\([^\s<>()]*|\[[^\s<>\[\]]*\]|\{{[^\s<>{{}}]*\}})+)"
-)
+# terminates the link (``(http://x.com)next``). Generate enough nesting levels
+# that deeply balanced paths are consumed whole.
+_PAREN_PAIR = r"\([^\s<>()]*\)"
+for _paren_depth in range(256):
+    _PAREN_PAIR = rf"\([^\s<>()]*(?:{_PAREN_PAIR}[^\s<>()]*)*\)"
+del _paren_depth
+_URL_BODY = rf"(?:(?:[^\s<>()\[\]{{}}]++|{_PAREN_PAIR}|\([^\s<>()]*|\[[^\s<>\[\]]*\]|\{{[^\s<>{{}}]*\}})+)"
+_SAFE_COLON_PAYLOAD = rf"(?=[^\s<>]*[^/\s<>]){_URL_BODY}"
 
 # Autolinks use the same explicit schemes and email shape as bare URLs/emails.
 # Bare scheme-less hosts are not autolinks here; browsers, chat clients, and
 # Markdown renderers vary widely on auto-linking ``example.com`` without a
 # scheme or ``www.`` prefix.
-AUTOLINK_PATTERN = rf"<(?:{_SCHEME}{_URL_BODY}|{_EMAIL_CORE})>"
+AUTOLINK_PATTERN = (
+    r"<(?:"
+    rf"{_GENERIC_SCHEME}{_URL_BODY}|{_WWW_SCHEME}{_URL_BODY}"
+    rf"|{_SAFE_COLON_SCHEME}{_SAFE_COLON_PAYLOAD}"
+    rf"|{_BROAD_COLON_SCHEME}{_BROAD_COLON_PAYLOAD_AUTOLINK}|{_EMAIL_CORE}"
+    r")>"
+)
 
 # URLs are matched before emails: an address-like userinfo component inside a
 # URL (or a URL containing "@") must be consumed as one link, not as an email.
@@ -74,7 +126,12 @@ AUTOLINK_PATTERN = rf"<(?:{_SCHEME}{_URL_BODY}|{_EMAIL_CORE})>"
 # character is left visible, but no URL leaks). Underscores are Markdown
 # delimiters, not word-boundary blockers. Only explicit link forms are masked:
 # schemes (``scheme://``, colon schemes), ``www.``, and email addresses.
-BARE_URL_PATTERN = rf"{_SCHEME}{_URL_BODY}"
+BARE_URL_PATTERN = (
+    rf"(?:{_GENERIC_SCHEME}{_URL_BODY}"
+    rf"|{_WWW_SCHEME}{_URL_BODY}"
+    rf"|{_SAFE_COLON_SCHEME}{_SAFE_COLON_PAYLOAD}"
+    rf"|{_BROAD_COLON_SCHEME}{_BROAD_COLON_PAYLOAD})"
+)
 
 # Requires at least one letter in each name, so clock times ("12:30:45") and
 # numeric ratios cannot match. URL scheme names are excluded so ":https:" in
@@ -84,20 +141,26 @@ BARE_URL_PATTERN = rf"{_SCHEME}{_URL_BODY}"
 # Unicode letters, so ":blobcаt:" (Cyrillic а) is consumed as a shortcode
 # (and, not being in the known table, becomes ``:emoji:``) instead of leaking.
 # A leading colon preceded by another colon is C++ scope resolution
-# (``std::vector::size``), not a shortcode. The trailing word-character guard
-# is intentionally omitted so a shortcode adjacent to a URL/email is masked in
-# the same pass rather than only after that neighbor becomes a token.
-_SHORTCODE_NAME = r"[\w.+\-]*[^\W\d_][\w.+\-]*"
+# (``std::vector::size``) or markup; schemes/``www.`` after a colon are handled
+# by the link rules instead of being consumed as a shortcode. Names must contain
+# at least one non-digit word character; the lookahead+possessive body makes
+# name matching unambiguous and avoids exponential backtracking on long
+# ``:aa:aa:...`` runs.
+_SHORTCODE_NAME = r"(?=[\w.+\-]*[^\W\d_])[\w.+\-]++"
+_SHORTCODE_SCHEME_GUARD = r"(?!(?i:https?|hxxps?|ftp|mailto|javascript|data|vbscript):)(?!www\.)"
 SHORTCODE_PATTERN = (
-    rf"(?<![^\W_]):(?!(?i:https?|hxxps?|ftp|mailto):)"
-    rf"(?:(?!(?i:https?|hxxps?|ftp|mailto):){_SHORTCODE_NAME}:)+(?![^\W_])"
+    rf"(?<![^\W_]):{_SHORTCODE_SCHEME_GUARD}"
+    rf"(?:(?!(?i:https?|hxxps?|ftp|mailto|javascript|data|vbscript):){_SHORTCODE_NAME}:)+"
 )
-_SHORTCODE_BEFORE_COLON_PATTERN = re.compile(rf"(?<![^\W_]):(?:(?!(?i:https?|hxxps?|ftp|mailto):){_SHORTCODE_NAME}:)+$")
+_SHORTCODE_BEFORE_COLON_PATTERN = re.compile(
+    rf"(?<![^\W_]):{_SHORTCODE_SCHEME_GUARD}"
+    rf"(?:(?!(?i:https?|hxxps?|ftp|mailto|javascript|data|vbscript):){_SHORTCODE_NAME}:)+$"
+)
 ANGLE_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 
 _TRAILING_URL_PUNCTUATION = frozenset(
-    ".,;:!?\"'“”‘’…»"
-    "。、，．「」『』【】〔〕〈〉《》…—―～・"
+    ".,;:!?\"'“”‘’„‟‚‛«»‹›…"
+    "。、，．「」『』【】〔〕〈〉《》…—―～・–−‐‑‒؟।॥⁆"
     # Markdown delimiter/formatting characters wrapping a URL.
     "*_~`|"
 )
@@ -127,9 +190,31 @@ def trim_url_suffix(url: str) -> tuple[str, str]:
 
 def replace_bare_url(match: re.Match[str]) -> str:
     url = match.group("bare_url")
-    _trimmed, suffix = trim_url_suffix(url)
+    scheme_match = _COLON_SCHEME_PREFIX_RE.match(url)
+    if scheme_match is not None:
+        payload_start = scheme_match.end()
+        if payload_start < len(url) and url[payload_start] in ")]}>":
+            return LINK_TOKEN
+    trimmed, suffix = trim_url_suffix(url)
+    if scheme_match is not None and len(trimmed) < scheme_match.end():
+        trimmed = url[: scheme_match.end()]
+        suffix = url[scheme_match.end() :]
     # Re-emit the trimmed punctuation so only the URL itself is replaced.
     return LINK_TOKEN + suffix
+
+
+def replace_email(match: re.Match[str]) -> str:
+    email = match.group(0)
+    text = match.string
+    end = match.end()
+    if end < len(text) and text[end] == ":":
+        lower_email = email.lower()
+        for scheme in _EMAIL_SCHEME_SUFFIXES:
+            if lower_email.endswith(scheme):
+                candidate = email[: -len(scheme)]
+                if "@" in candidate and candidate[-1:].isalnum():
+                    return LINK_TOKEN + email[-len(scheme) :]
+    return LINK_TOKEN
 
 
 def replace_shortcode(match: re.Match[str]) -> str:
@@ -162,7 +247,10 @@ __all__ = [
     "BARE_URL_PATTERN",
     "EMAIL_PATTERN",
     "SHORTCODE_PATTERN",
+    "is_scheme_body_char",
+    "is_scheme_start_char",
     "replace_bare_url",
+    "replace_email",
     "replace_shortcode",
     "trim_url_suffix",
 ]

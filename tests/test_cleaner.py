@@ -2207,3 +2207,290 @@ def test_custom_tokens_are_normalized_and_idempotent(token, expected):
     once = cleaner.clean("x")
     assert once == expected
     assert cleaner.clean(once) == once
+
+
+# ---------------------------------------------------------------------------
+# Adversarial hardening: backtracking, candidate parity, caps, edge syntax
+# ---------------------------------------------------------------------------
+
+
+def test_repeated_shortcode_names_do_not_backtrack_exponentially(generic):
+    text = ":" + "aa:" * 24 + "x"
+    assert generic.clean(text) == f"{EMOJI_TOKEN}" * 24 + "x"
+    larger = ":" + "aa:" * 100 + "x"
+    assert generic.clean(larger) == f"{EMOJI_TOKEN}" * 100 + "x"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (":blobcat:hello", f"{EMOJI_TOKEN}hello"),
+        (":blobcat:123", f"{EMOJI_TOKEN}123"),
+        ("a::www.example.com:", f"a::{LINK_TOKEN}:"),
+        ("std::www.example.com:", "std::[LINK]:"),
+        ("a::vbscript:msgbox:", f"a::{LINK_TOKEN}:"),
+        ("a::javascript:alert:", f"a::{LINK_TOKEN}:"),
+        ("a::data:text:", f"a::{LINK_TOKEN}:"),
+        (":www.example.com:", f":{LINK_TOKEN}:"),
+        (":vbscript:msgbox:", f":{LINK_TOKEN}:"),
+    ],
+)
+def test_shortcode_rules_do_not_shield_urls_or_schemes(generic, text, expected):
+    assert generic.clean(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("\U0001f157ttp:example.com", LINK_TOKEN),
+        ("h\u00d7xps:example.com", LINK_TOKEN),
+        ("\u09f4://example.com", LINK_TOKEN),
+    ],
+)
+def test_candidate_scan_handles_non_alpha_scheme_starts(generic, text, expected):
+    assert generic.clean(text) == expected
+    padded = "a" * 256 + " " + text
+    assert generic.clean(padded) == "a" * 256 + " " + expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (":smile:discord.gg/abc", f":smile:{LINK_TOKEN}"),
+        (":nope:discord.gg", f"{EMOJI_TOKEN}{LINK_TOKEN}"),
+        ("@here:discord.gg/abc", f"@mass:{LINK_TOKEN}"),
+        ("<foo:discord.gg/abc>", f"<foo:{LINK_TOKEN}>"),
+        ("</x:discord.gg/abc>", f"</x:{LINK_TOKEN}>"),
+        ("discord.gg:8080", LINK_TOKEN),
+        ("discord.gg?x=1", LINK_TOKEN),
+        ("discord.gg#frag", LINK_TOKEN),
+        ("discord.gg/abc_(def)", LINK_TOKEN),
+        ("discord.gg/a((((((((b))))))))", LINK_TOKEN),
+        ("discord.gg/", LINK_TOKEN),
+        ("discord.gg.evil.com", "discord.gg.evil.com"),
+        ("discord.gg-evil.com", "discord.gg-evil.com"),
+        ("evil.discord.gg", "evil.discord.gg"),
+        ("d\u0131scord.gg/abc", LINK_TOKEN),
+        ("@discord.gg", "@discord.gg"),
+        ("\u2215discord.gg", "\u2215discord.gg"),
+    ],
+)
+def test_discord_invite_boundaries_and_contexts(discord, text, expected):
+    assert discord.clean(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("foo@localhost.com", LINK_TOKEN),
+        ("foo@localhost.co.uk", LINK_TOKEN),
+        ("foo@127.0.0.1.com", LINK_TOKEN),
+        ("foo@[::1].com", LINK_TOKEN),
+        ("foo@localhost.com@evil.com", LINK_TOKEN),
+        ("@foo.com@bar.com", "@foo.com@bar.com"),
+    ],
+)
+def test_email_special_domains_and_multi_at_chains(generic, text, expected):
+    assert generic.clean(text) == expected
+
+
+def test_markdown_nested_parentheses(discord):
+    assert TextCleaner().clean("[x](https://example.com/a(b(c)))") == f"[x]({LINK_TOKEN})"
+    assert TextCleaner().clean("[x](foo(bar(baz)))") == f"[x]({LINK_TOKEN})"
+    assert discord.clean("[x](https://example.com/a(b(c))) next") == f"[x]({LINK_TOKEN}) next"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("javascript:>alert(1)", LINK_TOKEN),
+        ("javascript:</script><script>alert(1)", LINK_TOKEN),
+        ("javascript:)alert(1)", LINK_TOKEN),
+        ("data:>x", LINK_TOKEN),
+        ("mailto:<x>", LINK_TOKEN),
+        ("javascript:[x", LINK_TOKEN),
+        ("data:,", f"{LINK_TOKEN},"),
+        ("javascript:;", f"{LINK_TOKEN};"),
+    ],
+)
+def test_colon_scheme_payload_edge_forms(generic, text, expected):
+    assert generic.clean(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("https://example.com\u203a", f"{LINK_TOKEN}\u203a"),
+        ("\u2039https://example.com\u203a", f"\u2039{LINK_TOKEN}\u203a"),
+        ("https://example.com\u2013", f"{LINK_TOKEN}\u2013"),
+        ("https://example.com\u061f", f"{LINK_TOKEN}\u061f"),
+        ("https://example.com\u0964", f"{LINK_TOKEN}\u0964"),
+    ],
+)
+def test_extended_trailing_url_punctuation_is_preserved(generic, text, expected):
+    assert generic.clean(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("foo@example.comhttps://x.com", f"{LINK_TOKEN}{LINK_TOKEN}"),
+        ("foo@example.commailto:x", f"{LINK_TOKEN}{LINK_TOKEN}"),
+        ("a@b.chttps://x.com", f"{LINK_TOKEN}{LINK_TOKEN}"),
+    ],
+)
+def test_email_fused_to_scheme_splits_into_two_tokens(generic, text, expected):
+    assert generic.clean(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http://",
+        "https://",
+        "mailto://",
+        "ws://",
+        "file://",
+        "http:",
+        "mailto:",
+        "www.",
+        "www..com",
+        "www.1",
+        "www.123",
+    ],
+)
+def test_incomplete_scheme_and_invalid_www_forms_are_preserved(generic, text):
+    assert generic.clean(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("https://x/a((((((((b))))))))", LINK_TOKEN),
+        ("https://x/a(((((((((((((((b)))))))))))))))", LINK_TOKEN),
+    ],
+)
+def test_deep_balanced_parentheses_in_urls(generic, text, expected):
+    assert generic.clean(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("x" * 3998 + "\u3008#123\u3009", "x" * 3998),
+        ("x" * 3999 + "\uff20everyone", "x" * 3999),
+        ("x" * 3999 + "\uff1ablobcat\uff1a", "x" * 3999),
+        ("x" * 3990 + '"foo bar"@example.com', "x" * 3990 + '"foo bar"'),
+        ("x" * 3985 + "foo@example (.) com", "x" * 3985 + "foo"),
+        ("x" * 3988 + "foo@example\u00b7com", "x" * 3988 + "foo"),
+        ("x" * 3992 + "discord.gg/abc", "x" * 3992),
+    ],
+)
+def test_input_cap_backoffs_for_lookalike_markup_emails_and_invites(discord, text, expected):
+    assert discord.clean(text) == expected
+
+
+def test_combining_mark_sanitization_stays_fast_enough(generic):
+    # Regression guard for the quadratic next-visible scan; this should finish
+    # almost instantly, not take ~1s or more.
+    assert generic.clean("\u0301" * 4000) == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<@123>text", "@pingtext"),
+        ("<@&123>abc", "@pingabc"),
+        ("<@!123>123", "@ping123"),
+        ("<@123>\u00e9", "@pinge"),
+        ("<@123>\u4e2d", "@ping\u4e2d"),
+        ("<@123>_x", "@ping_x"),
+        ("discord.gg/a<@123>text", f"{LINK_TOKEN}@pingtext"),
+    ],
+)
+def test_auto_cleaner_preserves_text_adjacent_to_mention_tokens(auto, text, expected):
+    assert auto.clean(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("nigger(hello)", "[slur](hello)"),
+        ("nigger(foo bar)", "[slur](foo bar)"),
+        ("faggot(abc)", "[slur](abc)"),
+        ("nigger(https://x.com)", "[slur]([LINK])"),
+    ],
+)
+def test_slur_token_does_not_create_markdown_link(text, expected):
+    cleaner = TextCleaner(mask_slurs=True)
+    assert cleaner.clean(text) == expected
+    assert cleaner.clean(expected) == expected
+
+
+def test_tiered_slur_token_does_not_create_markdown_link():
+    cleaner = TextCleaner(ruleset=SLUR_TIER_RULESET, mask_ruleset=True)
+    assert cleaner.clean("nigger(hello)") == "[slur:severe](hello)"
+    assert cleaner.clean("[slur:severe](hello)") == "[slur:severe](hello)"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("x(y)", "[X](y)"),
+        ("bad(hello)", "[BAD](hello)"),
+        ("x(foo bar)", "[X](foo bar)"),
+    ],
+)
+def test_custom_bracket_token_does_not_create_markdown_link(text, expected):
+    cleaner = TextCleaner(ruleset=RuleSet({"[X]": "x", "[BAD]": "bad"}), mask_ruleset=True)
+    assert cleaner.clean(text) == expected
+    assert cleaner.clean(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<mailto:>",
+        "<javascript:>",
+        "<data:>",
+        "<vbscript:>",
+        "<http:>",
+        "<https:>",
+        "<ftp:>",
+        "<hxxp:>",
+        "mailto:>",
+    ],
+)
+def test_angle_wrapped_incomplete_colon_schemes_are_preserved(generic, text):
+    assert generic.clean(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "foo@[IPv6:fe80::1%25eth0]",
+        "foo@[fe80::1%eth0]",
+        "foo@[IPv6:2001:db8::1]",
+    ],
+)
+def test_email_bracket_ipv6_zone_ids_are_masked(generic, text):
+    assert generic.clean(text) == LINK_TOKEN
+
+
+@pytest.mark.parametrize("depth", [20, 64, 200])
+def test_deep_balanced_parentheses_in_urls_and_markdown(generic, depth):
+    url = "https://x/a" + "(" * depth + "b" + ")" * depth
+    assert generic.clean(url) == LINK_TOKEN
+    markdown = "[x](foo" + "(" * depth + "b" + ")" * depth + ")"
+    assert generic.clean(markdown) == f"[x]({LINK_TOKEN})"
+
+
+def test_input_cap_backs_off_partial_handles_and_reddit_refs(discord, twitter, reddit):
+    assert discord.clean("x" * 3998 + " @everyone") == "x" * 3998
+    assert discord.clean("x" * 3997 + " @everyone") == "x" * 3997
+    assert discord.clean("x" * 3999 + " @here") == "x" * 3999
+    assert twitter.clean("x" * 3998 + " @user") == "x" * 3998
+    assert reddit.clean("x" * 3998 + " u/foobar") == "x" * 3998
+    assert reddit.clean("x" * 3998 + " /u/foobar") == "x" * 3998
+    assert reddit.clean("x" * 3996 + " /u/foobar") == "x" * 3996
+    assert reddit.clean("x" * 3998 + " r/python") == "x" * 3998

@@ -158,9 +158,11 @@ flags) are preserved. Synthetic tokens are treated as opaque, so cleaning the
 output again is a no-op.
 
 Email addresses (including `mailto:` links) always collapse to the same `[LINK]`
-token as URLs, and scheme-less domains/invites and common obfuscated schemes are
-masked too. With `mask_slurs=True`, seven fixed slur/bypass families (n-word,
-r-slur, f-slur, schizo, tranny, midget, chink) collapse to `[slur]`, including
+token as URLs, and explicit link forms (schemes, `www.` hosts, and common
+obfuscated schemes) are masked too; scheme-less bare hosts are preserved
+except for Discord `discord.gg` invites. With `mask_slurs=True`, seven fixed
+slur/bypass families (n-word, r-slur, f-slur, schizo, tranny, midget, chink)
+collapse to `[slur]`, including
 leetspeak, spacing, and invisible-character evasions; adjacent benign words stay
 untouched. Cleaning uses the standardized rule set and takes no per-rule
 configuration: Discord bare `@name` / `#channel` text is deliberately left
